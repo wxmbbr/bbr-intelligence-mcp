@@ -1,0 +1,209 @@
+"""Knowledge service: ingest, search, list and rebuild. Transport-independent."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+from collections import Counter
+from datetime import datetime, timezone
+from typing import Any
+
+from .auth import ANY_COMPANY, AuthError, Principal, allowed_topic, normalize_company
+from .blobstore import BlobStore
+from .config import Settings
+from .embeddings import Embedder
+from .extract import ALLOWED_EXTENSIONS, extract_passages
+from .index.base import IndexStore
+from .ranking import fuse_and_rerank, parse_topics
+
+SEGMENT = re.compile(r"[^\w.() -]", re.UNICODE)
+EMBED_BATCH = 64
+MAX_LIMIT = 20
+
+
+def normalize_path(path: str) -> str:
+    """'CMI/Manuals/CMI manual v3.pdf' -> safe logical path with folders kept."""
+    parts = []
+    for raw in (path or "").replace("\\", "/").split("/"):
+        seg = SEGMENT.sub("_", raw).strip(" .")
+        if seg and seg not in (".", ".."):
+            parts.append(seg[:140])
+    if not parts or len("/".join(parts)) > 400:
+        raise ValueError("Invalid document path")
+    name = "/".join(parts)
+    if "." + name.rsplit(".", 1)[-1].lower() not in ALLOWED_EXTENSIONS:
+        raise ValueError("Allowed types: PDF, DOCX, Markdown, TXT")
+    return name
+
+
+def document_id(company: str, path: str) -> str:
+    return hashlib.sha256(f"{company}/{path}".encode("utf-8")).hexdigest()[:24]
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def public_document(doc: dict[str, Any]) -> dict[str, Any]:
+    return {k: doc[k] for k in ("doc_id", "company", "path", "topics", "region", "size",
+                                "passages", "indexed_at", "sha256")}
+
+
+class KnowledgeService:
+    def __init__(self, settings: Settings, index: IndexStore, blobs: BlobStore, embedder: Embedder):
+        self.settings = settings
+        self.index = index
+        self.blobs = blobs
+        self.embedder = embedder
+
+    # ------------------------------------------------------------------ visibility
+    def visible_documents(self, principal: Principal, topic: str | None = None) -> list[dict[str, Any]]:
+        """Documents this caller may read, optionally only those tagged with ``topic``."""
+        topic = allowed_topic(principal, topic)
+        shared = self.settings.shared_company
+        docs = []
+        for doc in self.index.list_documents():
+            if doc["region"] != self.settings.data_region:
+                continue  # never serve data recorded for another region
+            if not (principal.is_admin and principal.company == ANY_COMPANY) and \
+                    doc["company"] not in (shared, principal.company):
+                continue
+            if topic and topic not in doc["topics"]:
+                continue
+            if principal.topics is not None and not set(doc["topics"]) & set(principal.topics):
+                continue
+            docs.append(doc)
+        return docs
+
+    # ------------------------------------------------------------------ search
+    def search(self, principal: Principal, question: str, topic: str | None = None,
+               limit: int = 5) -> list[dict[str, Any]]:
+        question = (question or "").strip()[:1000]
+        limit = max(1, min(int(limit or 5), MAX_LIMIT))
+        if not question:
+            return []
+        docs = {d["doc_id"]: d for d in self.visible_documents(principal, topic)}
+        if not docs:
+            return []
+        doc_ids = list(docs)
+        pool = max(30, limit * 6)
+        vector = self.embedder.embed([question])[0]
+        vector_hits = self.index.vector_search(vector, doc_ids, pool)
+        keyword_hits = self.index.keyword_search(question, doc_ids, pool)
+        results = []
+        for hit in fuse_and_rerank(question, vector_hits, keyword_hits, limit):
+            doc = docs[hit["doc_id"]]
+            results.append({
+                "source": hit["source"],
+                "page": hit["page"] or None,
+                "section": hit["section"] or "",
+                "text": hit["text"],
+                "topics": doc["topics"],
+                "company": doc["company"],
+                "region": doc["region"],
+                "match": hit["match"],
+                "score": round(hit["score"], 5),
+                "distance": hit.get("distance"),
+                "doc_id": hit["doc_id"],
+            })
+        return results
+
+    def list_topics(self, principal: Principal) -> list[dict[str, Any]]:
+        counts = Counter(t for d in self.visible_documents(principal) for t in d["topics"])
+        return [{"topic": t, "documents": n} for t, n in sorted(counts.items())]
+
+    def list_documents(self, principal: Principal, topic: str | None = None) -> list[dict[str, Any]]:
+        return [public_document(d) for d in self.visible_documents(principal, topic)]
+
+    # ------------------------------------------------------------------ writes
+    def _target_company(self, principal: Principal, company: str | None) -> str:
+        if not principal.can_write:
+            raise AuthError("This key may not change documents", 403)
+        target = normalize_company(company or principal.company)
+        if target == ANY_COMPANY:
+            raise ValueError("Name one company for the document (or the shared company)")
+        if not principal.is_admin and target != principal.company:
+            raise AuthError("Editors may only change their own company's documents", 403)
+        return target
+
+    def ingest(self, principal: Principal, path: str, data: bytes, topics: Any = None,
+               company: str | None = None) -> dict[str, Any]:
+        """Store the original, index it, and publish it atomically. Re-uploads replace."""
+        target = self._target_company(principal, company)
+        path = normalize_path(path)
+        topic_list = parse_topics(topics)
+        if principal.topics is not None and not principal.is_admin and \
+                not set(topic_list) <= set(principal.topics):
+            raise AuthError("Some topics are not allowed for this key", 403)
+        if len(data) > self.settings.max_upload_mb * 1024 * 1024:
+            raise ValueError(f"File is larger than {self.settings.max_upload_mb} MB")
+        sha = hashlib.sha256(data).hexdigest()
+        doc_id = document_id(target, path)
+        previous = self.index.get_document(doc_id)
+        if previous and previous["sha256"] == sha and previous["embedder"] == self.embedder.name:
+            if previous["topics"] == topic_list:
+                return {"status": "unchanged", "document": public_document(previous)}
+            previous["topics"] = topic_list  # tags live on the document: no re-embedding
+            self.index.save_document(previous)
+            return {"status": "retagged", "document": public_document(previous)}
+
+        passages = extract_passages(path, data, self.settings.chunk_size, self.settings.chunk_overlap)
+        if not passages:
+            raise ValueError("No text found. Scanned PDFs need OCR before upload.")
+        ext = "." + path.rsplit(".", 1)[-1].lower()
+        blob_key = f"{target}/{doc_id}/{sha}{ext}"
+        self.blobs.put(blob_key, data)
+        revision = secrets.token_hex(6)
+        try:
+            self._index_passages(doc_id, revision, passages)
+            doc = {
+                "doc_id": doc_id, "company": target, "path": path, "topics": topic_list,
+                "region": self.settings.data_region, "sha256": sha, "revision": revision,
+                "size": len(data), "blob_key": blob_key, "passages": len(passages),
+                "uploaded_by": principal.user, "indexed_at": now(), "embedder": self.embedder.name,
+            }
+            self.index.save_document(doc)  # the new revision becomes searchable here
+        except Exception:
+            self.index.delete_passages(doc_id, keep_revision=previous["revision"] if previous else None)
+            if not previous or previous["blob_key"] != blob_key:
+                self.blobs.delete(blob_key)
+            raise
+        self.index.delete_passages(doc_id, keep_revision=revision)
+        if previous and previous["blob_key"] != blob_key:
+            self.blobs.delete(previous["blob_key"])
+        return {"status": "indexed", "document": public_document(doc)}
+
+    def _index_passages(self, doc_id: str, revision: str, passages: list) -> None:
+        for start in range(0, len(passages), EMBED_BATCH):
+            batch = passages[start:start + EMBED_BATCH]
+            vectors = self.embedder.embed([p.text if not p.section else f"{p.section}\n{p.text}" for p in batch])
+            self.index.add_passages(doc_id, revision, [
+                (start + i, p.page, p.section, p.text, v) for i, (p, v) in enumerate(zip(batch, vectors))
+            ])
+
+    def delete(self, principal: Principal, path: str, company: str | None = None) -> bool:
+        target = self._target_company(principal, company)
+        doc = self.index.get_document(document_id(target, normalize_path(path)))
+        if not doc:
+            return False
+        self.index.delete_document(doc["doc_id"])
+        self.blobs.delete(doc["blob_key"])
+        return True
+
+    def reindex(self, only_changed_embedder: bool = False) -> dict[str, int]:
+        """Rebuild every passage from the original files (the master copy)."""
+        done = skipped = 0
+        for doc in self.index.list_documents():
+            if only_changed_embedder and doc["embedder"] == self.embedder.name:
+                skipped += 1
+                continue
+            data = self.blobs.get(doc["blob_key"])
+            passages = extract_passages(doc["path"], data, self.settings.chunk_size, self.settings.chunk_overlap)
+            revision = secrets.token_hex(6)
+            self._index_passages(doc["doc_id"], revision, passages)
+            doc.update(revision=revision, passages=len(passages), indexed_at=now(), embedder=self.embedder.name)
+            self.index.save_document(doc)
+            self.index.delete_passages(doc["doc_id"], keep_revision=revision)
+            done += 1
+        return {"reindexed": done, "skipped": skipped}

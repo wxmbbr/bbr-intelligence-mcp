@@ -1,0 +1,72 @@
+"""Settings, read once from environment variables (12-factor, cloud-neutral)."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default).strip()
+
+
+def _csv(value: str) -> list[str]:
+    return [v.strip() for v in value.split(",") if v.strip()]
+
+
+@dataclass
+class Settings:
+    data_dir: Path = Path("./data")
+    # Index back-end: "sqlite" (local, single file) or "postgres" (pgvector).
+    index_backend: str = "sqlite"
+    database_url: str = ""
+    # Original files, the master copy: "local" folder or any S3-compatible bucket
+    # (AWS S3, Huawei OBS, Swiss/EU providers such as Exoscale or Infomaniak).
+    blob_backend: str = "local"
+    s3_bucket: str = ""
+    s3_endpoint_url: str = ""
+    s3_region: str = ""
+    s3_prefix: str = "bbr-documents/"
+    # Embeddings: "openai" (or any OpenAI-compatible endpoint) or "local" (offline hashing, dev/tests only).
+    embedding_provider: str = "local"
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dim: int = 1536
+    openai_api_key: str = ""
+    openai_base_url: str = ""
+    # Where this deployment keeps data ("eu", "ch", "cn", ...). Recorded on every
+    # document and returned with every result so callers know where data lives.
+    data_region: str = "eu"
+    # Hosts allowed to call the MCP endpoint (DNS-rebinding protection). Empty: localhost only.
+    public_hosts: list[str] = field(default_factory=list)
+    max_upload_mb: int = 50
+    chunk_size: int = 1600
+    chunk_overlap: int = 240
+    # Network-wide documents (all member companies may read them) use this company slug.
+    shared_company: str = "network"
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        s = cls()
+        s.data_dir = Path(_env("BBR_DATA_DIR", "./data"))
+        s.index_backend = _env("BBR_INDEX_BACKEND", "sqlite").lower()
+        s.database_url = _env("DATABASE_URL")
+        s.blob_backend = _env("BBR_BLOB_BACKEND", "local").lower()
+        s.s3_bucket = _env("BBR_S3_BUCKET")
+        s.s3_endpoint_url = _env("BBR_S3_ENDPOINT_URL")
+        s.s3_region = _env("BBR_S3_REGION")
+        s.s3_prefix = _env("BBR_S3_PREFIX", "bbr-documents/")
+        s.embedding_provider = _env("BBR_EMBEDDING_PROVIDER", "local").lower()
+        s.embedding_model = _env("BBR_EMBEDDING_MODEL", "text-embedding-3-small")
+        default_dim = "1536" if s.embedding_provider == "openai" else "384"
+        s.embedding_dim = int(_env("BBR_EMBEDDING_DIM", default_dim))
+        s.openai_api_key = _env("OPENAI_API_KEY")
+        s.openai_base_url = _env("OPENAI_BASE_URL")
+        s.data_region = _env("BBR_DATA_REGION", "eu").lower()
+        s.public_hosts = _csv(_env("BBR_PUBLIC_HOSTS"))
+        if _env("RENDER_EXTERNAL_HOSTNAME"):
+            s.public_hosts.append(_env("RENDER_EXTERNAL_HOSTNAME"))
+        s.max_upload_mb = int(_env("BBR_MAX_UPLOAD_MB", "50"))
+        s.chunk_size = max(400, min(5000, int(_env("BBR_CHUNK_SIZE", "1600"))))
+        s.chunk_overlap = max(0, min(s.chunk_size // 3, int(_env("BBR_CHUNK_OVERLAP", "240"))))
+        return s

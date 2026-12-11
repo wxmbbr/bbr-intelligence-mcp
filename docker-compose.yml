@@ -1,0 +1,24 @@
+# Local production-like stack: Postgres + pgvector and the server.
+#   docker compose up -d
+#   docker compose exec mcp bbr-mcp create-key --user you@bbr --company '*' --role admin
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: bbr
+      POSTGRES_PASSWORD: bbr
+      POSTGRES_DB: bbr
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+  mcp:
+    build: .
+    depends_on: [db]
+    env_file: [.env]
+    environment:
+      BBR_INDEX_BACKEND: postgres
+      DATABASE_URL: postgresql://bbr:bbr@db:5432/bbr
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: [originals:/data]
+volumes:
+  pgdata:
+  originals:

@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bbr-intelligence-mcp"
+version = "0.1.0"
+description = "Knowledge gateway (MCP server) for the BBR Intelligence Platform"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.3,<3",
+    "starlette>=0.40",
+    "uvicorn>=0.30",
+    "httpx>=0.27",
+    "python-multipart>=0.0.20",
+    "numpy>=1.26",
+    "pypdf>=5.0,<7",
+    "python-docx>=1.1,<2",
+]
+
+[project.optional-dependencies]
+openai = ["openai>=1.40"]
+postgres = ["psycopg[binary]>=3.2", "psycopg-pool>=3.2"]
+s3 = ["boto3>=1.34"]
+all = ["bbr-intelligence-mcp[openai,postgres,s3]"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+bbr-mcp = "bbr_mcp.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
