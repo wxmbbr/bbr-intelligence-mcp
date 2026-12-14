@@ -30,8 +30,10 @@ class Settings:
     s3_prefix: str = "bbr-documents/"
     # Embeddings: "openai" (or any OpenAI-compatible endpoint) or "local" (offline hashing, dev/tests only).
     embedding_provider: str = "local"
-    embedding_model: str = "text-embedding-3-small"
+    embedding_model: str = "text-embedding-3-large"
     embedding_dim: int = 1536
+    # Optional vision step for photos, drawings and scanned PDFs (empty = off).
+    vision_model: str = ""
     openai_api_key: str = ""
     openai_base_url: str = ""
     # Where this deployment keeps data ("eu", "ch", "cn", ...). Recorded on every
@@ -57,7 +59,8 @@ class Settings:
         s.s3_region = _env("BBR_S3_REGION")
         s.s3_prefix = _env("BBR_S3_PREFIX", "bbr-documents/")
         s.embedding_provider = _env("BBR_EMBEDDING_PROVIDER", "local").lower()
-        s.embedding_model = _env("BBR_EMBEDDING_MODEL", "text-embedding-3-small")
+        s.embedding_model = _env("BBR_EMBEDDING_MODEL", "text-embedding-3-large")
+        s.vision_model = _env("BBR_VISION_MODEL")
         default_dim = "1536" if s.embedding_provider == "openai" else "384"
         s.embedding_dim = int(_env("BBR_EMBEDDING_DIM", default_dim))
         s.openai_api_key = _env("OPENAI_API_KEY")

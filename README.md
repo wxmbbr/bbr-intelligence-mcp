@@ -37,7 +37,7 @@ bbr-mcp create-key --user portal --company '*' --role service --label "BBR porta
 # add documents: the first folder level is the topic
 bbr-mcp ingest "$HOME/BBR Documents/cmi/CMI manual.pdf" --path "cmi/CMI manual.pdf" --topics cmi,cmx
 bbr-mcp serve                   # http://127.0.0.1:8000/mcp
-pytest -q                       # 21 tests (23 with a test Postgres, see below)
+pytest -q                       # 30 tests (32 with a test Postgres, see below)
 ```
 
 The `local` embedding provider works offline and is fine for trying things out. For real
@@ -94,6 +94,40 @@ Unchanged files are skipped (SHA-256). Changing only a file's topics re-tags it 
 re-embedding. A re-upload replaces the old version only after the new one is fully indexed,
 so searches never see a half-indexed document.
 
+## Document manager (local web page)
+
+A page on your own computer to see and manage what is in the index: which files are
+new, changed, indexed or failed, their topic tags, and the chunks each file becomes.
+
+```bash
+set -a; source .env; set +a            # BBR_EMBEDDING_PROVIDER=openai + OPENAI_API_KEY for real use
+bbr-mcp manager "$HOME/BBR Documents"   # open http://127.0.0.1:8100
+```
+
+* **Your folder is the master copy.** The first folder level is the topic (`cmi/...` ->
+  `cmi`). Extra tags per folder are edited on the page and saved in `bbr-topics.json`;
+  tags for a single file are kept in the manager's own manifest.
+* **Statuses**: *New*, *Changed* (file hash differs), *Tags changed* (applied without new
+  embeddings), *Old model*, *Indexed*, *Failed* (with the reason), *Needs vision*, and
+  *Not in folder* (still indexed, file deleted locally).
+* **Actions**: index everything new or changed, index / re-index / remove selected files,
+  preview chunks with a token and cost estimate (nothing is embedded), try a search.
+  *Remove* takes a file out of the index; it never deletes your file.
+* **Same index as the MCP server.** The page calls the same ingest code as `bbr-mcp serve`
+  and writes to the same `BBR_DATA_DIR`, so the portal finds what you index here.
+  A copy of each indexed original is kept under `BBR_DATA_DIR/originals` so the index can be
+  rebuilt (for example on a new model) without your folder.
+* **One model per collection.** The model name and size are stored with every document.
+  If you change `BBR_EMBEDDING_MODEL` or `BBR_EMBEDDING_DIM`, indexing pauses and the page
+  offers one button to re-embed everything with the new model. Or start a second
+  collection by pointing `BBR_DATA_DIR` elsewhere (this is how a later Ollama/local backup
+  would run beside OpenAI).
+* **File types**: PDF, Word (.docx), PowerPoint (.pptx, one page per slide, speaker notes
+  included), Markdown and text. With `BBR_VISION_MODEL` set, photos and drawings
+  (.png/.jpg/.webp) and PDFs without a text layer are described by a vision model first;
+  the description is cached in `BBR_DATA_DIR/descriptions` and embedded as text.
+* It listens on 127.0.0.1 only, has no login, and refuses requests from other web sites.
+
 ## Production layout (when you are ready, nothing is deployed yet)
 
 * **Index**: managed Postgres 15+ with pgvector (`BBR_INDEX_BACKEND=postgres`,
@@ -126,7 +160,10 @@ src/bbr_mcp/
   service.py     ingest, search, list, delete, reindex (transport-independent)
   auth.py        API keys, roles, service keys, topic limits
   ranking.py     topic tags, safe keyword queries, rank fusion + re-rank (shared with the trial)
-  extract.py     PDF / Word / Markdown / text -> passages with page and section
+  extract.py     PDF / Word / PowerPoint / Markdown / text -> passages with page and section
+  vision.py      optional: photos, drawings, scanned PDFs -> text via a vision model
+  manager.py     local document manager page (bbr-mcp manager) + its manifest
+  manager_static/ the page itself (HTML, CSS, JS; no build step)
   embeddings.py  OpenAI-compatible or offline embeddings
   blobstore.py   originals: local folder or S3-compatible bucket
   index/         SQLite (FTS5 + NumPy) and Postgres (pgvector + full text) back-ends
@@ -136,6 +173,7 @@ src/bbr_mcp/
 
 ## Not yet
 
-Background indexing jobs for very large files, OCR for scanned PDFs, an admin web page,
+Background indexing jobs for very large files, OCR without a vision model, an embedding
+backup on a local model (Ollama, as a second collection),
 single sign-on (OIDC) in place of API keys, an evaluation set of real CMI questions, and a
 graph layer (Neo4j).

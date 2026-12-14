@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bbr-intelligence-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Knowledge gateway (MCP server) for the BBR Intelligence Platform"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -31,6 +31,9 @@ bbr-mcp = "bbr_mcp.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+bbr_mcp = ["manager_static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

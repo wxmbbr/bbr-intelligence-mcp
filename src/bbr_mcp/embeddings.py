@@ -54,7 +54,7 @@ class OpenAIEmbedder:
         self.client = OpenAI(**kwargs)
         self.model = settings.embedding_model
         self.dim = settings.embedding_dim
-        self.name = f"openai:{self.model}"
+        self.name = f"openai:{self.model}:{self.dim}"  # model and size both pin a collection
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         vectors: list[list[float]] = []

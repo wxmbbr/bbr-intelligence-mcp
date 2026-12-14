@@ -13,7 +13,7 @@ from .auth import ANY_COMPANY, AuthError, Principal, allowed_topic, normalize_co
 from .blobstore import BlobStore
 from .config import Settings
 from .embeddings import Embedder
-from .extract import ALLOWED_EXTENSIONS, extract_passages
+from .extract import ALLOWED_EXTENSIONS, ALLOWED_TYPES_TEXT, Describer, extract_passages, is_image
 from .index.base import IndexStore
 from .ranking import fuse_and_rerank, parse_topics
 
@@ -33,7 +33,7 @@ def normalize_path(path: str) -> str:
         raise ValueError("Invalid document path")
     name = "/".join(parts)
     if "." + name.rsplit(".", 1)[-1].lower() not in ALLOWED_EXTENSIONS:
-        raise ValueError("Allowed types: PDF, DOCX, Markdown, TXT")
+        raise ValueError(f"Allowed types: {ALLOWED_TYPES_TEXT}")
     return name
 
 
@@ -50,12 +50,56 @@ def public_document(doc: dict[str, Any]) -> dict[str, Any]:
                                 "passages", "indexed_at", "sha256")}
 
 
+class ModelMismatch(ValueError):
+    """The collection was embedded with another model; vectors of two models never mix."""
+
+
+def estimate_tokens(text: str) -> int:
+    """Rough token count for cost estimates (about 4 characters per token)."""
+    return max(1, len(text) // 4)
+
+
 class KnowledgeService:
-    def __init__(self, settings: Settings, index: IndexStore, blobs: BlobStore, embedder: Embedder):
+    def __init__(self, settings: Settings, index: IndexStore, blobs: BlobStore, embedder: Embedder,
+                 describer: Describer | None = None):
         self.settings = settings
         self.index = index
         self.blobs = blobs
         self.embedder = embedder
+        self.describer = describer
+
+    # ------------------------------------------------------------------ collection
+    def collection_models(self, exclude: str | None = None) -> dict[str, int]:
+        """Embedding model name -> number of documents embedded with it."""
+        return dict(Counter(d["embedder"] or "unknown" for d in self.index.list_documents()
+                            if d["doc_id"] != exclude))
+
+    def check_model(self, exclude: str | None = None) -> None:
+        """Refuse to add vectors of one model to a collection built with another."""
+        others = {m for m in self.collection_models(exclude) if m != self.embedder.name}
+        if others:
+            raise ModelMismatch(
+                f"This collection was embedded with {', '.join(sorted(others))}, but the configured "
+                f"model is {self.embedder.name}. Re-index everything (bbr-mcp reindex) or use a new "
+                f"BBR_DATA_DIR for the new model."
+            )
+
+    def extract(self, path: str, data: bytes) -> list:
+        return extract_passages(path, data, self.settings.chunk_size, self.settings.chunk_overlap,
+                                self.describer)
+
+    def preview(self, path: str, data: bytes) -> dict[str, Any]:
+        """Chunks a file would produce, without embedding anything (images still need the
+        vision step, which is cached)."""
+        passages = self.extract(normalize_path(path), data)
+        tokens = sum(estimate_tokens(p.text) for p in passages)
+        return {
+            "passages": [{"page": p.page or None, "section": p.section, "text": p.text,
+                          "tokens": estimate_tokens(p.text)} for p in passages],
+            "tokens": tokens,
+            "model": self.embedder.name,
+            "described": is_image(path),
+        }
 
     # ------------------------------------------------------------------ visibility
     def visible_documents(self, principal: Principal, topic: str | None = None) -> list[dict[str, Any]]:
@@ -128,8 +172,10 @@ class KnowledgeService:
         return target
 
     def ingest(self, principal: Principal, path: str, data: bytes, topics: Any = None,
-               company: str | None = None) -> dict[str, Any]:
-        """Store the original, index it, and publish it atomically. Re-uploads replace."""
+               company: str | None = None, force: bool = False) -> dict[str, Any]:
+        """Store the original, index it, and publish it atomically. Re-uploads replace.
+
+        ``force`` re-extracts and re-embeds even when the file is unchanged."""
         target = self._target_company(principal, company)
         path = normalize_path(path)
         topic_list = parse_topics(topics)
@@ -141,16 +187,18 @@ class KnowledgeService:
         sha = hashlib.sha256(data).hexdigest()
         doc_id = document_id(target, path)
         previous = self.index.get_document(doc_id)
-        if previous and previous["sha256"] == sha and previous["embedder"] == self.embedder.name:
+        if previous and not force and previous["sha256"] == sha and previous["embedder"] == self.embedder.name:
             if previous["topics"] == topic_list:
                 return {"status": "unchanged", "document": public_document(previous)}
             previous["topics"] = topic_list  # tags live on the document: no re-embedding
             self.index.save_document(previous)
             return {"status": "retagged", "document": public_document(previous)}
 
-        passages = extract_passages(path, data, self.settings.chunk_size, self.settings.chunk_overlap)
+        self.check_model(exclude=doc_id)
+        passages = self.extract(path, data)
         if not passages:
-            raise ValueError("No text found. Scanned PDFs need OCR before upload.")
+            raise ValueError("No text found. Scanned PDFs and drawings need the vision step "
+                             "(BBR_VISION_MODEL) or OCR.")
         ext = "." + path.rsplit(".", 1)[-1].lower()
         blob_key = f"{target}/{doc_id}/{sha}{ext}"
         self.blobs.put(blob_key, data)
@@ -172,7 +220,8 @@ class KnowledgeService:
         self.index.delete_passages(doc_id, keep_revision=revision)
         if previous and previous["blob_key"] != blob_key:
             self.blobs.delete(previous["blob_key"])
-        return {"status": "indexed", "document": public_document(doc)}
+        return {"status": "indexed", "document": public_document(doc),
+                "tokens": sum(estimate_tokens(p.text) for p in passages)}
 
     def _index_passages(self, doc_id: str, revision: str, passages: list) -> None:
         for start in range(0, len(passages), EMBED_BATCH):
@@ -199,7 +248,7 @@ class KnowledgeService:
                 skipped += 1
                 continue
             data = self.blobs.get(doc["blob_key"])
-            passages = extract_passages(doc["path"], data, self.settings.chunk_size, self.settings.chunk_overlap)
+            passages = self.extract(doc["path"], data)
             revision = secrets.token_hex(6)
             self._index_passages(doc["doc_id"], revision, passages)
             doc.update(revision=revision, passages=len(passages), indexed_at=now(), embedder=self.embedder.name)

@@ -27,6 +27,7 @@ The stay cable saddle guides strands over the pylon. Fatigue tested to two milli
 
 
 def make_service(tmp_path, backend="sqlite"):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     settings = Settings()
     settings.data_dir = tmp_path
     settings.embedding_dim = 256

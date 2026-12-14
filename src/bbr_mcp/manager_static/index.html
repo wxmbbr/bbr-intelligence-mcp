@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BBR Document Manager</title>
+<link rel="stylesheet" href="/static/manager.css">
+<script src="/static/manager.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="dot"></span><div><h1>BBR Document Manager</h1><p id="root" class="muted">Loading…</p></div></div>
+  <div class="badges" id="badges"></div>
+</header>
+
+<div id="alerts"></div>
+
+<main>
+  <section class="panel summary">
+    <div class="chips" id="counts"></div>
+    <div class="actions">
+      <button id="btn-index" class="primary">Index new and changed</button>
+      <button id="btn-refresh">Refresh</button>
+    </div>
+  </section>
+
+  <section class="panel job hidden" id="job">
+    <div class="job-head"><strong id="job-title">Indexing</strong><span id="job-text" class="muted"></span><button id="btn-cancel" class="ghost">Stop</button></div>
+    <div class="bar"><div id="job-bar"></div></div>
+    <ul id="job-errors" class="errors"></ul>
+  </section>
+
+  <section class="panel">
+    <div class="toolbar">
+      <input id="filter" type="search" placeholder="Filter files…" aria-label="Filter files">
+      <select id="topic-filter" aria-label="Topic"><option value="">All topics</option></select>
+      <select id="status-filter" aria-label="Status"><option value="">All statuses</option></select>
+      <span class="spacer"></span>
+      <span id="selected" class="muted"></span>
+      <button id="btn-sel-index" disabled>Index selected</button>
+      <button id="btn-sel-reindex" disabled>Re-index selected</button>
+      <button id="btn-sel-remove" class="danger" disabled>Remove from index</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th class="c"><input type="checkbox" id="check-all" aria-label="Select all"></th>
+          <th>File</th><th>Topic tags</th><th>Status</th><th class="r">Chunks</th><th>Indexed</th><th></th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p id="empty" class="muted hidden">No supported files yet. Put PDF, Word, PowerPoint, Markdown or text files (and, with the vision step, photos and drawings) in topic folders such as <code>cmi/</code>.</p>
+    </div>
+  </section>
+
+  <div class="two">
+    <section class="panel">
+      <h2>Folder tags</h2>
+      <p class="muted small">Each top-level folder is a topic. Add extra tags here (saved in <code>bbr-topics.json</code> in your folder), then index to apply them.</p>
+      <div id="folders"></div>
+    </section>
+    <section class="panel">
+      <h2>Try a search</h2>
+      <p class="muted small">Searches the same index the portal uses (keyword + meaning).</p>
+      <form id="search-form" class="search">
+        <input id="q" type="search" placeholder="e.g. edge distance CMI-BT 0.6-15" aria-label="Question">
+        <select id="q-topic" aria-label="Topic"><option value="">All topics</option></select>
+        <button class="primary">Search</button>
+      </form>
+      <ol id="hits" class="hits"></ol>
+    </section>
+  </div>
+</main>
+
+<aside id="drawer" class="drawer hidden" aria-live="polite">
+  <div class="drawer-head"><h2 id="drawer-title"></h2><button id="drawer-close" class="ghost" aria-label="Close">✕</button></div>
+  <div id="drawer-body"></div>
+</aside>
+<div id="toast" class="toast hidden"></div>
+</body>
+</html>

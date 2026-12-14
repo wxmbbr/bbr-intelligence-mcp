@@ -1,4 +1,5 @@
-"""Turn PDF, Word, Markdown and text files into cited passages.
+"""Turn PDF, Word, PowerPoint, Markdown and text files (and, optionally, photos and
+drawings) into cited passages.
 
 Each passage keeps its page number (PDF pages, or ``<!-- PAGE: n -->`` markers
 written by the BBR PDF converter into Markdown) and the nearest heading, so the
@@ -10,9 +11,18 @@ from __future__ import annotations
 import io
 import re
 from dataclasses import dataclass
-from typing import Iterator
+import zipfile
+from typing import Callable, Iterator
+from xml.etree import ElementTree
 
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".md", ".txt"}
+TEXT_EXTENSIONS = {".pdf", ".docx", ".pptx", ".md", ".txt"}
+# Photos and drawings have no text: a vision model describes them first (optional).
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+ALLOWED_EXTENSIONS = TEXT_EXTENSIONS | IMAGE_EXTENSIONS
+ALLOWED_TYPES_TEXT = "PDF, DOCX, PPTX, Markdown, TXT, PNG/JPG/WEBP"
+
+# A describer turns an image or a text-less PDF into Markdown: (filename, data) -> text.
+Describer = Callable[[str, bytes], str]
 
 PAGE_MARKER = re.compile(r"^\s*<!--\s*(?:SOURCE_PDF_PAGE|SOURCE_PAGE|PAGE)\s*:\s*(\d+)\s*-->\s*$", re.I)
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*$")
@@ -71,22 +81,67 @@ def _markdown_passages(text: str, size: int, overlap: int) -> Iterator[Passage]:
     yield from flush()
 
 
-def extract_passages(filename: str, data: bytes, size: int = 1600, overlap: int = 240) -> list[Passage]:
+A_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+SLIDE_NAME = re.compile(r"^ppt/(slides|notesSlides)/(?:slide|notesSlide)(\d+)\.xml$")
+
+
+def _pptx_passages(data: bytes, size: int, overlap: int) -> list[Passage]:
+    """One block per slide (slide text plus speaker notes); the slide number is the page."""
+    slides: dict[int, list[str]] = {}
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for name in archive.namelist():
+            match = SLIDE_NAME.match(name)
+            if not match:
+                continue
+            root = ElementTree.fromstring(archive.read(name))
+            paragraphs = []
+            for para in root.iter(f"{A_NS}p"):
+                line = "".join(t.text or "" for t in para.iter(f"{A_NS}t")).strip()
+                if line and not line.isdigit():  # skip slide-number placeholders
+                    paragraphs.append(line)
+            if paragraphs:
+                prefix = ["Notes:"] if match.group(1) == "notesSlides" else []
+                slides.setdefault(int(match.group(2)), []).extend(prefix + paragraphs)
+    passages = []
+    for number in sorted(slides):
+        lines = slides[number]
+        title = lines[0][:240] if lines[0] != "Notes:" else ""
+        passages.extend(Passage(number, title, piece) for piece in chunk_text("\n".join(lines), size, overlap))
+    return passages
+
+
+def is_image(filename: str) -> bool:
+    return ("." + filename.rsplit(".", 1)[-1].lower()) in IMAGE_EXTENSIONS
+
+
+def extract_passages(filename: str, data: bytes, size: int = 1600, overlap: int = 240,
+                     describe: Describer | None = None) -> list[Passage]:
+    """Passages for one file. ``describe`` (optional) handles images and PDFs without text."""
     suffix = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if suffix not in ALLOWED_EXTENSIONS:
-        raise ValueError("Allowed types: PDF, DOCX, Markdown, TXT")
+        raise ValueError(f"Allowed types: {ALLOWED_TYPES_TEXT}")
+    if suffix in IMAGE_EXTENSIONS:
+        if describe is None:
+            raise ValueError("Photos and drawings need the vision step (set BBR_VISION_MODEL)")
+        return list(_markdown_passages(describe(filename, data), size, overlap))
     if suffix in {".md", ".txt"}:
         text = data.decode("utf-8-sig", errors="replace")
         return list(_markdown_passages(text, size, overlap))
+    if suffix == ".pptx":
+        return _pptx_passages(data, size, overlap)
     if suffix == ".pdf":
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(data))
-        return [
+        passages = [
             Passage(number, "", piece)
             for number, page in enumerate(reader.pages, 1)
             for piece in chunk_text(page.extract_text() or "", size, overlap)
         ]
+        if not passages and describe is not None:
+            # A scanned page or an engineering drawing: let the vision model read it.
+            return list(_markdown_passages(describe(filename, data), size, overlap))
+        return passages
     from docx import Document
 
     doc = Document(io.BytesIO(data))
