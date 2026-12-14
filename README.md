@@ -37,7 +37,7 @@ bbr-mcp create-key --user portal --company '*' --role service --label "BBR porta
 # add documents: the first folder level is the topic
 bbr-mcp ingest "$HOME/BBR Documents/cmi/CMI manual.pdf" --path "cmi/CMI manual.pdf" --topics cmi,cmx
 bbr-mcp serve                   # http://127.0.0.1:8000/mcp
-pytest -q                       # 47 tests (49 with a test Postgres, see below)
+pytest -q                       # 48 tests (50 with a test Postgres, see below)
 ```
 
 The `local` embedding provider works offline and is fine for trying things out. For real
@@ -156,7 +156,10 @@ Or by hand: `set -a; source .env; set +a; bbr-mcp manager "$HOME/BBR Documents"`
   is inserted where the figure is, as `[Figure: ...]`. It is chunked with the surrounding
   text and keeps its page or slide number, so a question about a drawing finds the passage
   that explains it. Icons (under 150 px), images repeated on 3+ pages (logos) and repeats
-  of the same image are skipped; at most 60 figures per document. Preview shows how many
+  of the same image are skipped; every other figure is described (no limit unless you set
+`BBR_VISION_MAX_FIGURES`). Documents with many figures are described 4 at a time
+(`BBR_VISION_WORKERS`), with progress on the page; each result is cached at once, so an
+interrupted run continues where it stopped without paying twice. Preview shows how many
   figures a file has and the cost before anything is sent. `BBR_VISION_FIGURES=off` turns
   only this part off.
 * **Statuses**: *New*, *Changed* (file hash differs), *Tags changed* (applied without new

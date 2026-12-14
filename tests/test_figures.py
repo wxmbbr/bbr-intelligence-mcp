@@ -151,3 +151,50 @@ def test_openai_describer_figure_prompt_and_mime(tmp_path):
     describer("cmi/x.pdf (page 3)", b"%PDF-1.4 page", "p3")  # page PDFs go as files, not images
     assert sent[1]["input"][0]["content"][1]["type"] == "input_file"
     assert sent[1]["input"][0]["content"][1]["filename"] == "x.pdf"
+
+
+def test_many_figures_no_cap_parallel_and_resumable(tmp_path):
+    import threading
+
+    from docx import Document
+    from docx.shared import Inches
+
+    from conftest import make_service
+
+    doc = Document()
+    for n in range(70):  # more than the old cap of 60
+        doc.add_paragraph(f"Step {n} of the installation.")
+        doc.add_picture(io.BytesIO(picture(200 + n, 200, label=str(n))), width=Inches(1))
+    buffer = io.BytesIO()
+    doc.save(buffer)
+
+    class CachingDescriber:
+        enabled = True
+
+        def __init__(self):
+            self.cache, self.calls, self.lock = {}, 0, threading.Lock()
+
+        def cached(self, key):
+            return key in self.cache
+
+        def __call__(self, name, data, cache_key=None, context=None):
+            if cache_key in self.cache:
+                return self.cache[cache_key]
+            with self.lock:
+                self.calls += 1
+            self.cache[cache_key] = f"Photo for {name}"
+            return self.cache[cache_key]
+
+    service = make_service(tmp_path)
+    service.describer = CachingDescriber()
+    messages = []
+    service.progress = messages.append
+    passages = service.extract("cmi/steps.docx", buffer.getvalue())
+    assert service.describer.calls == 70
+    import re
+
+    assert len({f for p in passages for f in re.findall(r"\[Figure: [^\]]+\]", p.text)}) == 70
+    assert any(m.startswith("described 70 of 70") for m in messages)
+    service.extract("cmi/steps.docx", buffer.getvalue())  # a re-run (or resume) pays nothing
+    assert service.describer.calls == 70
+    service.index.close()

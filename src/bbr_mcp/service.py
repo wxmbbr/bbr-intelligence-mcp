@@ -104,7 +104,43 @@ class KnowledgeService:
         return opts
 
     def extract(self, path: str, data: bytes, describe: bool = True) -> list:
+        if describe and self.vision_on and hasattr(self.describer, "cached"):
+            self._describe_in_parallel(path, data)
         return extract_passages(path, data, options=self.options(describe, self.progress))
+
+    def _describe_in_parallel(self, path: str, data: bytes) -> None:
+        """Documents with many figures: find every picture, page and figure that needs the
+        vision model first, describe them several at a time, and cache each result. The
+        real extraction then reads the cache. An interrupted run resumes where it stopped,
+        because finished descriptions are already cached."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        jobs: list[tuple] = []
+
+        def collect(name, image, cache_key=None, context=None):
+            if cache_key is None or not self.describer.cached(cache_key):
+                jobs.append((name, image, cache_key, context))
+            return ""
+
+        opts = self.options(describe=True, progress=self.progress)
+        opts.describe = collect
+        extract_passages(path, data, options=opts)
+        if len(jobs) < 2:
+            return  # nothing to gain; the normal pass describes it
+        done = 0
+        report = self.progress or (lambda message: None)
+        report(f"describing {len(jobs)} figures and pages")
+        with ThreadPoolExecutor(max_workers=self.settings.vision_workers) as pool:
+            futures = [pool.submit(self.describer, name, image, key, context=context)
+                       if context is not None else pool.submit(self.describer, name, image, key)
+                       for name, image, key, context in jobs]
+            for future in as_completed(futures):
+                done += 1
+                try:
+                    future.result()
+                except Exception:
+                    pass  # retried (and reported) by the normal pass
+                report(f"described {done} of {len(jobs)} figures and pages")
 
     def preview(self, path: str, data: bytes, describe: bool = False) -> dict[str, Any]:
         """Chunks a file would produce, without embedding anything. Pictures and PDF pages

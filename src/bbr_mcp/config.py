@@ -38,10 +38,11 @@ class Settings:
     vision_model: str = "gpt-6.2-sol"
     # PDF pages with fewer characters than this are treated as drawings or scans.
     vision_pdf_min_chars: int = 200
-    vision_max_pages: int = 40
+    vision_max_pages: int = 0  # 0 = no limit
     # Figures inside Word, PowerPoint and PDF pages are described in place (same switch).
     vision_figures: bool = True
-    vision_max_figures: int = 60
+    vision_max_figures: int = 0  # 0 = no limit
+    vision_workers: int = 4  # figures described in parallel
     vision_min_figure_px: int = 150
     openai_api_key: str = ""
     openai_base_url: str = ""
@@ -78,9 +79,10 @@ class Settings:
         s.vision = _env("BBR_VISION", "auto").lower()
         s.vision_model = _env("BBR_VISION_MODEL", "gpt-6.2-sol")
         s.vision_pdf_min_chars = int(_env("BBR_VISION_PDF_MIN_CHARS", "200"))
-        s.vision_max_pages = int(_env("BBR_VISION_MAX_PAGES", "40"))
+        s.vision_max_pages = int(_env("BBR_VISION_MAX_PAGES", "0"))
         s.vision_figures = _env("BBR_VISION_FIGURES", "on").lower() not in ("off", "0", "false", "no")
-        s.vision_max_figures = int(_env("BBR_VISION_MAX_FIGURES", "60"))
+        s.vision_max_figures = int(_env("BBR_VISION_MAX_FIGURES", "0"))
+        s.vision_workers = max(1, min(16, int(_env("BBR_VISION_WORKERS", "4"))))
         s.vision_min_figure_px = int(_env("BBR_VISION_MIN_FIGURE_PX", "150"))
         default_dim = "1536" if s.embedding_provider == "openai" else "384"
         s.embedding_dim = int(_env("BBR_EMBEDDING_DIM", default_dim))

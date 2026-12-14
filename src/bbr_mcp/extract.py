@@ -19,7 +19,8 @@ Figures inside documents (images in Word, PowerPoint and on PDF pages that have 
 are described by the vision model with the surrounding text as context, and the
 description is inserted where the figure is, as ``[Figure: ...]``. It is then chunked
 with its neighbouring text and keeps its page or slide number. Small images (icons),
-images repeated on 3+ pages (logos) and repeats of the same image are skipped.
+images repeated on 3+ pages (logos) and repeats of the same image are skipped. There is
+no limit on the number of figures unless ``max_figures`` is set.
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ Describer = Callable[..., str]
 PdfMarkdown = Callable[[str, bytes, str], str]
 
 PDF_MIN_CHARS = 200  # a PDF page with less text than this is treated as a drawing or scan
-PDF_MAX_VISION_PAGES = 40
+PDF_MAX_VISION_PAGES = 0  # 0 = no limit
 SPLIT_PAGES = 50     # large PDFs are processed in parts of this many pages
 
 PAGE_MARKER = re.compile(r"^\s*<!--\s*(?:SOURCE_PDF_PAGE|SOURCE_PAGE|PAGE)\s*:\s*(\d+)\s*-->\s*$", re.I)
@@ -76,7 +77,7 @@ class ExtractOptions:
     progress: Callable[[str], None] = field(default=lambda message: None)
     # figures inside documents
     figures: bool = True
-    max_figures: int = 60
+    max_figures: int = 0  # 0 = no limit
     min_figure_px: int = 150
     plan_figures: bool = False  # preview: count figures that would be described, call nothing
     planned_figures: list = field(default_factory=list)
@@ -116,7 +117,7 @@ class Figures:
 
     def block(self, data: bytes, where: str, context: str) -> str:
         """``[Figure: ...]`` text to insert, or "" when the image is skipped."""
-        if not self.active or self.count >= self.opts.max_figures:
+        if not self.active or (self.opts.max_figures and self.count >= self.opts.max_figures):
             return ""
         sha = hashlib.sha256(data).hexdigest()
         if sha in self.seen or self.repeats[sha] >= DECORATIVE_REPEATS:
@@ -399,7 +400,9 @@ def docx_markdown(data: bytes, opts: ExtractOptions | None = None, filename: str
                     part = doc.part.related_parts.get(blip.get(R_EMBED) or "")
                     if part is not None and hasattr(part, "blob"):
                         context = "\n".join(([heading] if heading else []) + out[-3:] + [text])
-                        block = figures.block(part.blob, f"figure near '{(text or heading)[:40]}'", context)
+                        near = text or next((o.strip().lstrip("#").strip() for o in reversed(out)
+                                             if o.strip() and not o.lstrip().startswith("[Figure")), heading)
+                        block = figures.block(part.blob, f"figure near '{near[:40]}'", context)
                         if block:
                             out.append((text + "\n") if text else "")
                             out.append(block)
@@ -495,7 +498,7 @@ def pdf_page_texts(filename: str, data: bytes, opts: ExtractOptions) -> dict[int
 def pdf_vision_pages(texts: dict[int, str], opts: ExtractOptions) -> list[int]:
     """Pages with (almost) no text -- drawings, photos, scans -- up to the per-file limit."""
     low = [n for n in sorted(texts) if len(re.sub(r"<!--.*?-->|\s", "", texts[n])) < opts.min_chars]
-    return low[: opts.max_vision_pages]
+    return low[: opts.max_vision_pages] if opts.max_vision_pages else low
 
 
 def _pdf_figures(filename: str, data: bytes, texts: dict[int, str], skip: set[int], opts: ExtractOptions) -> None:
