@@ -35,7 +35,7 @@ bbr-mcp = "bbr_mcp.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-bbr_mcp = ["manager_static/*"]
+bbr_mcp = ["manager_static/*", "bbr-taxonomy.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

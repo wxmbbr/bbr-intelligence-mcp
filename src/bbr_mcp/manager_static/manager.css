@@ -91,4 +91,7 @@ tr:hover td{background:#0f2038}
 .tagcell{cursor:pointer;border-radius:8px;padding:2px 4px;margin:-2px -4px}.tagcell:hover{background:#0d2f5c}
 .edit-hint{opacity:0;margin-left:6px;color:var(--cyan);font-size:12px}.tagcell:hover .edit-hint{opacity:1}
 .suggest{margin-top:4px}.tag.ghosttag{background:transparent;border:1px dashed #3b6aa5;color:#9cc8ff}
+.tag.unknown{background:#3d2e0c;color:var(--amber)}
+.taxonomy-panel{margin-top:16px}.taxonomy-panel summary{cursor:pointer;display:flex;gap:12px;align-items:baseline}.taxonomy-panel summary h2{display:inline;margin:0}
+.taxo{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:4px 12px;margin-bottom:12px}.taxo-tag{display:flex;gap:6px;align-items:center}
 .s-duplicate{background:#262f3d;color:#b7c3d4}

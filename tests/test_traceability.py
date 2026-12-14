@@ -197,24 +197,48 @@ def test_parse_eta_names(name, expected):
 def test_suggested_and_bulk_tags(tmp_path):
     from bbr_mcp.manager import suggest_topics
 
-    assert suggest_topics("02_CMI_ETA-06-0147_CMI_EN_Rev10.pdf") == ["cmi", "cmx", "eta"]
-    assert suggest_topics("01_General Knowledge.pdf") == []
+    assert suggest_topics("02_CMI_ETA-06-0147_CMI_EN_Rev10.pdf") == ["cmi", "eta", "en", "cmx"]
+    assert suggest_topics("Notes 2024.pdf") == []
     root = tmp_path / "eta"
     root.mkdir()
     (root / "02_CMI_ETA-06-0147_CMI_EN_Rev10.md").write_text("# CMI\ntext")
     (root / "03_CME_ETA-07-0168_CME_EN_Rev6.md").write_text("# CME\ntext")
-    (root / "01_General Knowledge.md").write_text("# General\ntext")
+    (root / "Notes 2024.md").write_text("# General\ntext")
     service = make_service(tmp_path / "d")
     service.blobs = NoBlobStore()
     m = Manager(service, root)
     r = rows(m)
-    assert r["02_CMI_ETA-06-0147_CMI_EN_Rev10.md"]["suggested_topics"] == ["cmi", "cmx", "eta"]
-    assert "suggested_topics" not in r["01_General Knowledge.md"]
+    assert r["02_CMI_ETA-06-0147_CMI_EN_Rev10.md"]["suggested_topics"] == ["cmi", "eta", "en", "cmx"]
+    assert "suggested_topics" not in r["Notes 2024.md"]
     assert m.set_topics_bulk(list(r), suggested=True) == 2
     r = rows(m)
-    assert r["03_CME_ETA-07-0168_CME_EN_Rev6.md"]["topics"] == ["cme", "cmx", "eta"]
+    assert r["03_CME_ETA-07-0168_CME_EN_Rev6.md"]["topics"] == ["cme", "cmx", "en", "eta"]
     assert "suggested_topics" not in r["03_CME_ETA-07-0168_CME_EN_Rev6.md"]
     client = TestClient(create_manager_app(m))
-    assert client.post("/api/topics", json={"paths": ["01_General Knowledge.md"], "topics": "cmx, general"}).json() == {"changed": 1}
-    assert rows(m)["01_General Knowledge.md"]["topics"] == ["cmx", "general"]
+    assert client.post("/api/topics", json={"paths": ["Notes 2024.md"], "topics": "cmx, misc"}).json() == {"changed": 1}
+    assert rows(m)["Notes 2024.md"]["topics"] == ["cmx", "misc"]
+    files = {f["path"]: f for f in m.state()["files"]}
+    assert files["Notes 2024.md"]["unknown_topics"] == ["misc"]  # not in the tag list: flagged
+    assert (tmp_path / "d" / "bbr-taxonomy.json").exists()  # editable copy made on first run
     service.index.close()
+
+
+def test_taxonomy_file_edits_apply_and_bad_edits_keep_last_list(tmp_path):
+    import json as _json
+    import os
+    import time
+
+    from bbr_mcp.taxonomy import Taxonomy
+
+    t = Taxonomy.for_data_dir(tmp_path)
+    assert "cmi" in t.tags and t.summary()["groups"][0]["id"] == "product"
+    data = _json.loads((tmp_path / "bbr-taxonomy.json").read_text())
+    data["tags"]["kappa"] = {"group": "product", "label": "Kappa", "aliases": ["kappa"]}
+    (tmp_path / "bbr-taxonomy.json").write_text(_json.dumps(data))
+    os.utime(tmp_path / "bbr-taxonomy.json", (time.time() + 5, time.time() + 5))
+    t.reload()
+    assert t.suggest("For-Kappa-CMG_PL2.pdf")[:2] == ["cmg", "kappa"]
+    (tmp_path / "bbr-taxonomy.json").write_text("{broken")
+    os.utime(tmp_path / "bbr-taxonomy.json", (time.time() + 10, time.time() + 10))
+    t.reload()
+    assert "kappa" in t.tags and t.error

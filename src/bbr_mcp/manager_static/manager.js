@@ -212,7 +212,10 @@ function renderRows() {
   const rows = files.map((f) => {
     const box = el("input", { type: "checkbox", "aria-label": `Select ${f.path}`, checked: selected.has(f.path),
       onchange: (e) => { e.target.checked ? selected.add(f.path) : selected.delete(f.path); renderSelection(); } });
-    const tags = el("div", { class: "tagcell", title: "Click to edit the tags" }, ...(f.topics || []).map((t) => el("span", { class: "tag" + (f.custom_topics ? " custom" : ""), text: t })));
+    const unknown = new Set(f.unknown_topics || []);
+    const tags = el("div", { class: "tagcell", title: "Click to edit the tags" }, ...(f.topics || []).map((t) => el("span", {
+      class: "tag" + (f.custom_topics ? " custom" : "") + (unknown.has(t) ? " unknown" : ""),
+      title: unknown.has(t) ? "Not in the tag list: check the spelling, or add it to bbr-taxonomy.json" : (tagLabel(t) || ""), text: t })));
     if (!(f.topics || []).length) tags.append(el("span", { class: "muted small", text: "no tag · click to add" }));
     tags.append(el("span", { class: "edit-hint", text: "✎" }));
     const tagCell = el("td", {}, tags);
@@ -256,6 +259,31 @@ function renderRows() {
   $("check-all").checked = files.length > 0 && files.every((f) => selected.has(f.path));
 }
 
+function tagLabel(id) {
+  for (const g of state?.taxonomy?.groups || []) for (const t of g.tags) if (t.id === id) return t.label;
+  return null;
+}
+
+function renderTaxonomy() {
+  const tx = state.taxonomy;
+  if (!tx) return;
+  $("taxonomy-file").textContent = `${tx.groups.reduce((n, g) => n + g.tags.length, 0)} tags · edit ${tx.file}`;
+  const used = {};
+  for (const f of state.files) for (const t of f.topics || []) used[t] = (used[t] || 0) + 1;
+  const body = [];
+  if (tx.error) body.push(el("p", { class: "err", text: `The tag list file has an error, so the last good version is used: ${tx.error}` }));
+  for (const g of tx.groups) {
+    body.push(el("h3", { text: g.label }), el("div", { class: "taxo" }, g.tags.map((t) => el("div", { class: "taxo-tag", title: `Found in file names as: ${t.aliases.join(", ") || t.id}` + (t.implies.length ? `\nAlso adds: ${t.implies.join(", ")}` : "") },
+      el("span", { class: "tag", text: t.id }), el("span", { class: "small", text: t.label }),
+      used[t.id] ? el("span", { class: "muted small", text: `${used[t.id]} file(s)` } ) : null))));
+  }
+  const tools = Object.entries(tx.portal_tools || {});
+  if (tools.length) body.push(el("h3", { text: "Portal tools search these tags" }),
+    el("p", { class: "small", text: tools.map(([tool, tags]) => `${tool}: ${tags.join(", ")}`).join(" · ") }));
+  body.push(el("p", { class: "muted small", text: "Edit the file in any text editor; the page reads it again on Refresh. Tags not in the list still work but are shown in orange." }));
+  $("taxonomy-body").replaceChildren(...body);
+}
+
 function editTagsInline(f, cell) {
   const input = el("input", { value: (f.topics || []).join(", "), placeholder: "e.g. cmi, cmx, eta", "aria-label": `Tags for ${f.path}`, style: "width:100%" });
   const save = () => setTags([f.path], { topics: input.value });
@@ -269,6 +297,9 @@ function editTagsInline(f, cell) {
 async function setTags(paths, body) {
   try {
     const r = await api("/api/topics", { paths, ...body });
+    const known = new Set((state.taxonomy?.groups || []).flatMap((g) => g.tags.map((t) => t.id)));
+    const odd = (body.topics || "").split(",").map((t) => t.trim().toLowerCase()).filter((t) => t && known.size && !known.has(t));
+    if (odd.length) setTimeout(() => toast(`Not in the tag list: ${odd.join(", ")}. Check the spelling or add them to bbr-taxonomy.json.`, true), 3200);
     toast(`Tags set on ${r.changed} file(s). ` + (state.files.some((f) => paths.includes(f.path) && f.chunks != null) ? "Index them to apply (no new embeddings needed)." : ""));
     await refresh();
   } catch (e) { toast(e.message, true); }
@@ -364,6 +395,7 @@ function render() {
   renderRows();
   renderSelection();
   renderSources();
+  renderTaxonomy();
   renderJob(state.job);
 }
 

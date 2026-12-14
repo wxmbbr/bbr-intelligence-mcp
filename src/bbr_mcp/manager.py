@@ -50,6 +50,7 @@ from .extract import ALLOWED_EXTENSIONS, is_image
 from .ranking import parse_topics
 from .service import KnowledgeService, document_id, normalize_path, parse_document_id
 from .sync import TOPIC_FILE, sha256_file
+from .taxonomy import Taxonomy
 from .embeddings import ollama_status
 from .vision import estimate_cost, make_describer
 
@@ -75,23 +76,9 @@ CREATE INDEX IF NOT EXISTS history_path ON history(path);
 # explicit "this file replaces that one" link set by Replace file.
 MANIFEST_ADDED = ("doc_number TEXT", "doc_revision TEXT", "replaces TEXT")
 
-# Tag suggestions from words in file names (one click on the page). CMX family product
-# codes also get "cmx"; approvals get "eta" / "ead".
-TAG_HINTS = {
-    "cmi": ["cmi", "cmx"], "cme": ["cme", "cmx"], "cmf": ["cmf", "cmx"], "cmo": ["cmo", "cmx"],
-    "cmm": ["cmm", "cmx"], "cmb": ["cmb", "cmx"], "cmg": ["cmg", "cmx"], "cmx": ["cmx"],
-    "eta": ["eta"], "ead": ["ead"],
-}
-
-
-def suggest_topics(path: str) -> list[str]:
-    words = re.findall(r"[a-z0-9]+", path.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower())
-    tags: list[str] = []
-    for word in words:
-        for tag in TAG_HINTS.get(word, []):
-            if tag not in tags:
-                tags.append(tag)
-    return tags
+def suggest_topics(path: str, taxonomy: Taxonomy | None = None) -> list[str]:
+    """Tags suggested from the file name by the tag list (bbr-taxonomy.json)."""
+    return (taxonomy or Taxonomy()).suggest(path)
 
 
 PENDING = ("new", "changed", "retag", "old-model", "moved", "revised")
@@ -169,6 +156,7 @@ class Manager:
         self.config_file = self.data_dir / "sources.json"
         self.config_lock = threading.RLock()
         self.config = self._load_config()
+        self.taxonomy = Taxonomy.for_data_dir(self.data_dir, os.environ.get("BBR_TAXONOMY", ""))
         self.job: dict[str, Any] | None = None
         # Collections: "online" is the configured model; "local" (optional) a local Ollama model
         # in BBR_DATA_DIR/local. local_factory(describer) builds its KnowledgeService on first use.
@@ -327,7 +315,7 @@ class Manager:
             if path not in local:
                 continue
             if suggested:
-                tags = suggest_topics(path)
+                tags = self.taxonomy.suggest(path)
                 if not tags:
                     continue
                 tags = list(dict.fromkeys(tags + list(local[path]["topics"] or [])))
@@ -593,7 +581,7 @@ class Manager:
                                              "default_topics", "custom_topics", "doc_number", "doc_revision",
                                              "custom_identity")}
             row["sha256"] = info.get("sha256")
-            suggested = suggest_topics(path)
+            suggested = self.taxonomy.suggest(path)
             if suggested and not set(suggested) <= set(row["topics"] or []):
                 row["suggested_topics"] = sorted(set(suggested) | set(row["topics"] or []),
                                                  key=lambda t: (suggested + (row["topics"] or [])).index(t))
@@ -655,7 +643,12 @@ class Manager:
         return sorted(rows, key=lambda r: r["path"].lower())
 
     def state(self) -> dict[str, Any]:
+        self.taxonomy.reload()
         rows = self.scan()
+        for row in rows:
+            unknown = self.taxonomy.unknown(row.get("topics") or [])
+            if unknown:
+                row["unknown_topics"] = unknown
         counts: dict[str, int] = {}
         for row in rows:
             counts[row["status"]] = counts.get(row["status"], 0) + 1
@@ -684,6 +677,7 @@ class Manager:
             "price_per_million": self.price(),
             "offline_model": embedder.name.startswith("local-hash"),
             "storage": self.storage(),
+            "taxonomy": self.taxonomy.summary(),
             "collection": self.collection,
             "collections": self.collections_info(),
             "ollama": ollama_status(settings) if self.local_factory is not None else None,
