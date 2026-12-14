@@ -96,7 +96,9 @@ class KnowledgeService:
         opts = ExtractOptions(size=s.chunk_size, overlap=s.chunk_overlap,
                               describe=self.describer if describe and self.vision_on else None,
                               pdf_markdown=self.pdf_converter, min_chars=s.vision_pdf_min_chars,
-                              max_vision_pages=s.vision_max_pages, split_pages=s.split_pages)
+                              max_vision_pages=s.vision_max_pages, split_pages=s.split_pages,
+                              figures=s.vision_figures, max_figures=s.vision_max_figures,
+                              min_figure_px=s.vision_min_figure_px)
         if progress is not None:
             opts.progress = progress
         return opts
@@ -121,7 +123,14 @@ class KnowledgeService:
             texts = pdf_page_texts(path, data, opts)  # converter results are cached
             pages = len(texts)
             vision_pages = pdf_vision_pages(texts, opts)
-        passages = self.extract(path, data, describe=describe)
+        figures: list[str] = []
+        if describe and self.vision_on:
+            passages = self.extract(path, data, describe=True)
+        else:
+            opts = self.options(describe=False, progress=self.progress)
+            opts.plan_figures = self.vision_on  # count the figures that indexing would describe
+            passages = extract_passages(path, data, options=opts)
+            figures = opts.planned_figures
         tokens = sum(estimate_tokens(p.text) for p in passages)
         return {
             "passages": [{"page": p.page or None, "section": p.section, "text": p.text,
@@ -130,6 +139,7 @@ class KnowledgeService:
             "model": self.embedder.name,
             "described": describe and self.vision_on and (is_image(path) or bool(vision_pages)),
             "vision_needed": [] if describe and self.vision_on else vision_pages,
+            "figures_needed": figures,
             "vision_on": self.vision_on,
             "pages": pages,
             "parts": -(-pages // self.settings.split_pages) if pages and self.pdf_converter else 1,

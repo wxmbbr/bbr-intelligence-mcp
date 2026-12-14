@@ -37,7 +37,7 @@ bbr-mcp create-key --user portal --company '*' --role service --label "BBR porta
 # add documents: the first folder level is the topic
 bbr-mcp ingest "$HOME/BBR Documents/cmi/CMI manual.pdf" --path "cmi/CMI manual.pdf" --topics cmi,cmx
 bbr-mcp serve                   # http://127.0.0.1:8000/mcp
-pytest -q                       # 42 tests (44 with a test Postgres, see below)
+pytest -q                       # 47 tests (49 with a test Postgres, see below)
 ```
 
 The `local` embedding provider works offline and is fine for trying things out. For real
@@ -145,6 +145,14 @@ Or by hand: `set -a; source .env; set +a; bbr-mcp manager "$HOME/BBR Documents"`
   described by a vision model (`gpt-6.2-sol`, about $0.01 per picture), and that description
   is embedded with the page number. The page shows the estimated cost before indexing, the
   amount spent, and an on/off switch. Descriptions are cached, so re-indexing is free.
+* **Figures inside documents.** Images in Word, PowerPoint and on PDF pages that do have
+  text are described too, with the heading and nearby text as context, and the description
+  is inserted where the figure is, as `[Figure: ...]`. It is chunked with the surrounding
+  text and keeps its page or slide number, so a question about a drawing finds the passage
+  that explains it. Icons (under 150 px), images repeated on 3+ pages (logos) and repeats
+  of the same image are skipped; at most 60 figures per document. Preview shows how many
+  figures a file has and the cost before anything is sent. `BBR_VISION_FIGURES=off` turns
+  only this part off.
 * **Statuses**: *New*, *Changed* (file hash differs), *Tags changed* (applied without new
   embeddings), *Old model*, *Indexed*, *Failed* (with the reason), *Needs vision*,
   *Not in folder* (still indexed, file gone) and *Imported* (from OpenAI, see below).

@@ -356,6 +356,7 @@ class Manager:
                 "pending_cost_usd": estimate_cost(settings.vision_model, pending_pictures),
                 "per_item_usd": estimate_cost(settings.vision_model, 1),
                 "pdf_min_chars": settings.vision_pdf_min_chars,
+                "figures": settings.vision_figures,
                 "spent_usd": describer.cost_so_far() if hasattr(describer, "cost_so_far") else None,
             },
             "collection_models": models,
@@ -391,7 +392,8 @@ class Manager:
         price = self.price()
         result["topics"] = info["topics"]
         result["cost_usd"] = round(result["tokens"] / 1e6 * price, 5) if price is not None else None
-        result["vision_cost_usd"] = estimate_cost(self.service.settings.vision_model, len(result["vision_needed"]))
+        result["vision_cost_usd"] = estimate_cost(
+            self.service.settings.vision_model, len(result["vision_needed"]) + len(result.get("figures_needed", [])))
         return result
 
     def remove(self, paths: list[str]) -> int:

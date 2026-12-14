@@ -99,7 +99,7 @@ function renderVision() {
   if (!v.available) {
     info.push("Needs an OpenAI API key (OPENAI_API_KEY in .env), then restart.");
   } else if (v.on) {
-    info.push(`${v.model} describes every photo, drawing and PDF page without text; the description is embedded.`);
+    info.push(`${v.model} describes photos, drawings, PDF pages without text` + (v.figures ? ", and figures inside Word, PowerPoint and PDF files (in place, with the nearby text as context)" : "") + "; the descriptions are embedded with the text.");
     if (v.per_item_usd != null) info.push(`About ${money(v.per_item_usd, 3)} per picture.`);
   } else {
     info.push("Off: photos and drawings are skipped.");
@@ -347,10 +347,14 @@ async function openPreview(f, describe = false) {
       el("dt", { text: "Topic tags" }), el("dd", { text: (p.topics || []).join(", ") || "none" }),
       el("dt", { text: "Status" }), el("dd", { text: STATUS[f.status][0] }));
     const extra = [];
-    if (p.vision_needed.length) {
-      const what = f.kind === "image" ? "This picture" : (p.vision_needed.length === 1 ? `Page ${p.vision_needed[0]} has` : `Pages ${p.vision_needed.join(", ")} have`) + " no text (drawing or scan) and";
+    const figs = p.figures_needed || [];
+    if (p.vision_needed.length || figs.length) {
+      const parts = [];
+      if (f.kind === "image") parts.push("This picture");
+      else if (p.vision_needed.length) parts.push((p.vision_needed.length === 1 ? `page ${p.vision_needed[0]}` : `pages ${p.vision_needed.join(", ")}`) + " (no text: drawing or scan)");
+      if (figs.length) parts.push(`${figs.length} figure(s) inside the document, each described in place as [Figure: …]`);
       extra.push(el("div", { class: "alert info", style: "margin:0 0 12px" },
-        `${what} will be described by the vision model when indexed` + (p.vision_cost_usd != null ? ` (about ${money(p.vision_cost_usd, 3)}).` : "."),
+        `The vision model will describe ${parts.join(" and ")} when indexed` + (p.vision_cost_usd != null ? ` (about ${money(p.vision_cost_usd, 3)}).` : ". "),
         p.vision_on ? el("button", { onclick: () => openPreview(f, true), text: "Describe now" }) : " Picture description is off."));
     }
     const chunks = p.passages.map((c, i) => el("div", { class: "chunk" },

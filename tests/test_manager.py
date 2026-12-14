@@ -177,7 +177,8 @@ class FakeDescriber:
         self.calls = 0
         self.names = []
 
-    def __call__(self, name, data, cache_key=None):
+    def __call__(self, name, data, cache_key=None, context=None):
+        self.contexts = getattr(self, "contexts", []) + [context]
         if not self.enabled:
             raise ValueError("off")
         self.calls += 1

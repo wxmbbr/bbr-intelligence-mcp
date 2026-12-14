@@ -14,6 +14,12 @@ Chunking is structure-aware (see ``pack_blocks``):
 Word and PowerPoint are read natively (headings, tables and notes come through cleanly).
 PDFs are read with pypdf, or with the BBR PDF Converter (``pdf_markdown``) when it is
 set up; pages with almost no text (drawings, scans) go to the vision step.
+
+Figures inside documents (images in Word, PowerPoint and on PDF pages that have text)
+are described by the vision model with the surrounding text as context, and the
+description is inserted where the figure is, as ``[Figure: ...]``. It is then chunked
+with its neighbouring text and keeps its page or slide number. Small images (icons),
+images repeated on 3+ pages (logos) and repeats of the same image are skipped.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ import io
 import re
 import zipfile
 from dataclasses import dataclass, field
+from collections import Counter
 from typing import Callable, Iterator
 from xml.etree import ElementTree
 
@@ -67,6 +74,67 @@ class ExtractOptions:
     max_vision_pages: int = PDF_MAX_VISION_PAGES
     split_pages: int = SPLIT_PAGES
     progress: Callable[[str], None] = field(default=lambda message: None)
+    # figures inside documents
+    figures: bool = True
+    max_figures: int = 60
+    min_figure_px: int = 150
+    plan_figures: bool = False  # preview: count figures that would be described, call nothing
+    planned_figures: list = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------- figures
+VISION_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+DECORATIVE_REPEATS = 3  # an image on this many pages/slides is a logo or background
+
+
+class Figures:
+    """Describes the figures of one document, at most once per image."""
+
+    def __init__(self, filename: str, opts: ExtractOptions, all_images: list[bytes]):
+        self.filename = filename
+        self.opts = opts
+        self.repeats = Counter(hashlib.sha256(d).hexdigest() for d in all_images)
+        self.seen: set[str] = set()
+        self.count = 0
+        self.active = opts.figures and (opts.describe is not None or opts.plan_figures)
+
+    def usable(self, data: bytes) -> bytes | None:
+        """The image as PNG/JPEG/WEBP/GIF bytes, or None when it is too small or unreadable."""
+        try:
+            from PIL import Image
+
+            image = Image.open(io.BytesIO(data))
+            if min(image.size) < self.opts.min_figure_px:
+                return None
+            if Image.MIME.get(image.format or "") in VISION_MIMES:
+                return data
+            out = io.BytesIO()  # TIFF, BMP and other formats -> PNG
+            image.convert("RGB").save(out, "PNG")
+            return out.getvalue()
+        except Exception:
+            return None  # e.g. EMF/WMF vector images
+
+    def block(self, data: bytes, where: str, context: str) -> str:
+        """``[Figure: ...]`` text to insert, or "" when the image is skipped."""
+        if not self.active or self.count >= self.opts.max_figures:
+            return ""
+        sha = hashlib.sha256(data).hexdigest()
+        if sha in self.seen or self.repeats[sha] >= DECORATIVE_REPEATS:
+            return ""
+        image = self.usable(data)
+        if image is None:
+            return ""
+        self.seen.add(sha)
+        self.count += 1
+        if self.opts.describe is None:  # planning only
+            self.opts.planned_figures.append(where)
+            return ""
+        self.opts.progress(f"describing figure {self.count} ({where})")
+        text = self.opts.describe(f"{self.filename} ({where})", image, f"fig-{sha}", context=context.strip()[-1200:])
+        text = " ".join(line.strip().lstrip("#").strip() for line in text.splitlines() if line.strip())
+        if not text or text.upper().startswith("DECORATIVE"):
+            return ""
+        return f"\n[Figure: {text}]\n"
 
 
 # ---------------------------------------------------------------------------- chunking
@@ -213,9 +281,17 @@ def _cell_text(cell) -> str:
                     for p in cell.iter(f"{A_NS}p")).strip().replace("|", "/")
 
 
-def _slide_lines(element, lines: list[str]) -> None:
-    """Text of a slide in reading order; tables become Markdown tables."""
+R_EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+def _slide_lines(element, lines: list[str], on_image=None) -> None:
+    """Text of a slide in reading order; tables become Markdown tables; ``on_image(rId,
+    lines)`` is called where a picture sits."""
     for child in element:
+        if child.tag == f"{A_NS}blip" and on_image is not None and child.get(R_EMBED):
+            on_image(child.get(R_EMBED), lines)
+            continue
         if child.tag == f"{A_NS}tbl":
             rows = [[_cell_text(c) for c in tr.iter(f"{A_NS}tc")] for tr in child.iter(f"{A_NS}tr")]
             rows = [r for r in rows if any(r)]
@@ -230,51 +306,110 @@ def _slide_lines(element, lines: list[str]) -> None:
             if line and not line.isdigit():  # skip slide-number placeholders
                 lines.append(line)
         else:
-            _slide_lines(child, lines)
+            _slide_lines(child, lines, on_image)
 
 
-def _pptx_passages(data: bytes, size: int, overlap: int) -> list[Passage]:
-    """One passage per slide (slide text, tables and speaker notes) whenever it fits;
-    the slide number is the page."""
+def _media_for(archive: zipfile.ZipFile, part: str) -> dict[str, str]:
+    """rId -> media path inside the package, from a part's .rels file."""
+    folder, name = part.rsplit("/", 1)
+    rels = f"{folder}/_rels/{name}.rels"
+    if rels not in archive.namelist():
+        return {}
+    out = {}
+    for rel in ElementTree.fromstring(archive.read(rels)).iter(f"{REL_NS}Relationship"):
+        target = rel.get("Target", "")
+        if rel.get("TargetMode") == "External" or not target:
+            continue
+        parts = folder.split("/")
+        for piece in target.split("/"):
+            if piece == "..":
+                parts.pop()
+            elif piece and piece != ".":
+                parts.append(piece)
+        out[rel.get("Id")] = "/".join(parts)
+    return out
+
+
+def _pptx_passages(data: bytes, opts: ExtractOptions, filename: str = "slides.pptx") -> list[Passage]:
+    """One passage per slide (slide text, tables, figures and speaker notes) whenever it
+    fits; the slide number is the page."""
+    size, overlap = opts.size, opts.overlap
     slides: dict[int, dict[str, list[str]]] = {}
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        for name in archive.namelist():
+        names = [n for n in archive.namelist() if SLIDE_NAME.match(n)]
+        slide_media = {n: _media_for(archive, n) for n in names if "/slides/" in n}
+        all_images = [archive.read(m) for media in slide_media.values() for m in set(media.values())
+                      if m in archive.namelist() and not m.endswith(".xml")]
+        figures = Figures(filename, opts, all_images)
+        for name in names:
             match = SLIDE_NAME.match(name)
-            if not match:
-                continue
+            number = int(match.group(2))
+            media = slide_media.get(name, {})
+
+            def on_image(rid, lines, number=number, media=media):
+                target = media.get(rid)
+                if target and target in archive.namelist():
+                    context = "\n".join(lines[-8:])
+                    block = figures.block(archive.read(target), f"slide {number}", context)
+                    if block:
+                        lines.append(block)
+
             lines: list[str] = []
-            _slide_lines(ElementTree.fromstring(archive.read(name)), lines)
+            _slide_lines(ElementTree.fromstring(archive.read(name)), lines,
+                         on_image if match.group(1) == "slides" else None)
             if any(line.strip() for line in lines):
-                slides.setdefault(int(match.group(2)), {})[match.group(1)] = lines
+                slides.setdefault(number, {})[match.group(1)] = lines
     passages = []
     for number in sorted(slides):
         body = slides[number].get("slides", [])
         notes = slides[number].get("notesSlides", [])
-        title = next((line for line in body if line.strip()), "")[:240]
+        title = next((line for line in body if line.strip() and not line.lstrip().startswith("[Figure")), "")[:240]
         text = "\n".join(body) + ("\n\nSpeaker notes:\n" + "\n".join(notes) if notes else "")
         passages.extend(Passage(number, title, piece) for piece in pack_blocks(text, size, overlap))
     return passages
 
 
 # ---------------------------------------------------------------------------- Word
-def docx_markdown(data: bytes) -> str:
-    """Word document as Markdown in reading order: headings, paragraphs, tables."""
+def docx_markdown(data: bytes, opts: ExtractOptions | None = None, filename: str = "document.docx") -> str:
+    """Word document as Markdown in reading order: headings, paragraphs, tables, and
+    (with a describer) figure descriptions where the images are."""
     from docx import Document
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
     doc = Document(io.BytesIO(data))
     out: list[str] = []
+    figures = None
+    if opts is not None:
+        related = doc.part.related_parts
+        images = []
+        for blip in doc.element.body.iter(f"{A_NS}blip"):
+            part = related.get(blip.get(R_EMBED) or "")
+            if part is not None and hasattr(part, "blob"):
+                images.append(part.blob)
+        figures = Figures(filename, opts, images)
+    heading = ""
     for child in doc.element.body.iterchildren():
         tag = child.tag.rsplit("}", 1)[-1]
         if tag == "p":
             para = Paragraph(child, doc)
             text = para.text.strip()
+            if figures is not None:
+                for blip in child.iter(f"{A_NS}blip"):
+                    part = doc.part.related_parts.get(blip.get(R_EMBED) or "")
+                    if part is not None and hasattr(part, "blob"):
+                        context = "\n".join(([heading] if heading else []) + out[-3:] + [text])
+                        block = figures.block(part.blob, f"figure near '{(text or heading)[:40]}'", context)
+                        if block:
+                            out.append((text + "\n") if text else "")
+                            out.append(block)
+                            text = ""
             if not text:
                 continue
             style = (para.style.name if para.style is not None else "").lower()
             level = re.search(r"heading\s*(\d)", style)
             if level or style == "title":
+                heading = text
                 out.append(f"\n{'#' * (int(level.group(1)) if level else 1)} {text}\n")
             else:
                 out.append(text + "\n")
@@ -363,8 +498,33 @@ def pdf_vision_pages(texts: dict[int, str], opts: ExtractOptions) -> list[int]:
     return low[: opts.max_vision_pages]
 
 
+def _pdf_figures(filename: str, data: bytes, texts: dict[int, str], skip: set[int], opts: ExtractOptions) -> None:
+    """Describe figures on pages that have text; append them to that page's text."""
+    if not opts.figures or (opts.describe is None and not opts.plan_figures):
+        return
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    per_page: dict[int, list[bytes]] = {}
+    for n, page in enumerate(reader.pages, 1):
+        if n in skip:
+            continue
+        try:
+            per_page[n] = [image.data for image in page.images]
+        except Exception:
+            per_page[n] = []
+    figures = Figures(filename, opts, [d for images in per_page.values() for d in images])
+    for n, images in per_page.items():
+        for index, image in enumerate(images, 1):
+            block = figures.block(image, f"page {n}, figure {index}", texts.get(n, "")[:1500])
+            if block:
+                texts[n] = texts.get(n, "").rstrip() + "\n" + block
+
+
 def _pdf_passages(filename: str, data: bytes, opts: ExtractOptions) -> list[Passage]:
     texts = pdf_page_texts(filename, data, opts)
+    whole_pages = set(pdf_vision_pages(texts, opts)) if opts.describe is not None or opts.plan_figures else set()
+    _pdf_figures(filename, data, texts, whole_pages, opts)
     if opts.describe is not None:
         from pypdf import PdfReader
 
@@ -398,7 +558,7 @@ def extract_passages(filename: str, data: bytes, size: int = 1600, overlap: int 
     if suffix in {".md", ".txt"}:
         return list(_markdown_passages(data.decode("utf-8-sig", errors="replace"), opts.size, opts.overlap))
     if suffix == ".pptx":
-        return _pptx_passages(data, opts.size, opts.overlap)
+        return _pptx_passages(data, opts, filename)
     if suffix == ".docx":
-        return list(_markdown_passages(docx_markdown(data), opts.size, opts.overlap))
+        return list(_markdown_passages(docx_markdown(data, opts, filename), opts.size, opts.overlap))
     return _pdf_passages(filename, data, opts)
