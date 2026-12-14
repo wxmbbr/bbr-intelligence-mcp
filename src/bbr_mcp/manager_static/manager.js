@@ -67,6 +67,10 @@ function renderHeader() {
     el("span", { class: "badge", title: state.data_dir }, "Company ", el("b", { text: state.company }), " · region ", el("b", { text: state.region })),
     el("span", { class: "badge", title: `Passages of up to ${state.chunk_size} characters with ${state.chunk_overlap} characters overlap, split at headings, pages and slides; tables kept whole` },
       "Chunks ", el("b", { text: `≈${state.chunk_tokens} tokens · ${state.overlap_pct}% overlap` })),
+    state.storage ? el("span", { class: "badge", title: `${state.storage.passages.toLocaleString()} passages in ${state.data_dir}/index.sqlite3; ${size(state.storage.free_bytes)} of it is free space left by replaced passages (reused automatically)` },
+      "Index ", el("b", { text: `${size(state.storage.bytes)} · ${state.storage.passages.toLocaleString()} passages` }),
+      state.storage.free_bytes > 0.2 * state.storage.bytes && state.storage.free_bytes > 5e6
+        ? el("button", { class: "link", onclick: compact, text: "Compact" }) : null) : null,
     el("span", { class: "badge", title: `Large PDFs are processed in parts of ${state.split_pages} pages; page numbers are kept` },
       "PDFs ", el("b", { text: state.pdf_reader })),
   );
@@ -76,6 +80,13 @@ function renderHeader() {
   if (state.offline_model) {
     alerts.push(el("div", { class: "alert info" },
       "Test embeddings are active (no real model). Choose the local model above, or set BBR_EMBEDDING_PROVIDER=openai and an uncommented OPENAI_API_KEY in .env, then restart the app."));
+  }
+  const st = state.storage;
+  if (st && st.advice) {
+    alerts.push(el("div", { class: st.advice === "big" ? "alert warn" : "alert info",
+      text: `${st.passages.toLocaleString()} passages: ` + (st.advice === "big"
+        ? "this is more than the local file handles comfortably (searches get slow). Time to move the index to Postgres + pgvector."
+        : `still fine; plan Postgres + pgvector before about ${st.comfort_passages.toLocaleString()} passages.`) }));
   }
   if (state.pdf_converter_error) {
     alerts.push(el("div", { class: "alert warn", text: `PDF converter not used: ${state.pdf_converter_error} PDFs are read with pypdf.` }));
@@ -364,6 +375,11 @@ async function indexPaths(paths, force = false) {
     render();
     startPolling();
   } catch (e) { toast(e.message, true); }
+}
+
+async function compact() {
+  try { const s = await api("/api/compact", {}); toast(`Compacted: the index is now ${size(s.bytes)}.`); await refresh(); }
+  catch (e) { toast(e.message, true); }
 }
 
 async function migrate() {

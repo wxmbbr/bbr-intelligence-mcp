@@ -309,6 +309,30 @@ class Manager:
     def history(self, path: str) -> list[dict[str, Any]]:
         return self.manifest.history(path)
 
+    # The local index searches vectors in memory: fine to about 100,000 passages (roughly
+    # 1.3 GB on disk, about 13 KB per passage with 1536-dimension vectors); beyond that use
+    # Postgres + pgvector.
+    SQLITE_COMFORT_PASSAGES = 100_000
+
+    def storage(self) -> dict[str, Any] | None:
+        index = self.service.index
+        if not hasattr(index, "storage"):
+            return None
+        info = index.storage()
+        info["comfort_passages"] = self.SQLITE_COMFORT_PASSAGES
+        info["advice"] = None
+        if info["passages"] >= self.SQLITE_COMFORT_PASSAGES:
+            info["advice"] = "big"
+        elif info["passages"] >= 0.7 * self.SQLITE_COMFORT_PASSAGES:
+            info["advice"] = "growing"
+        return info
+
+    def compact(self) -> dict[str, Any] | None:
+        self._idle()
+        if hasattr(self.service.index, "compact"):
+            self.service.index.compact()
+        return self.storage()
+
     def replace_file(self, path: str, new_file: str) -> dict[str, Any]:
         """Put a new version in place of an indexed file. The old file is moved to
         BBR_DATA_DIR/superseded (kept, not searchable); the new one is linked to the old
@@ -618,6 +642,7 @@ class Manager:
             "dim": embedder.dim,
             "price_per_million": self.price(),
             "offline_model": embedder.name.startswith("local-hash"),
+            "storage": self.storage(),
             "collection": self.collection,
             "collections": self.collections_info(),
             "ollama": ollama_status(settings) if self.local_factory is not None else None,
@@ -1014,6 +1039,7 @@ def create_manager_app(manager: Manager):
         Route("/api/compare", compare, methods=["POST"]),
         Route("/api/pick", pick, methods=["POST"]),
         Route("/api/history", history),
+        Route("/api/compact", post(lambda d: manager.compact()), methods=["POST"]),
         Route("/api/details", post(details), methods=["POST"]),
         Route("/api/replace", post(replace), methods=["POST"]),
         Mount("/static", StaticFiles(directory=STATIC)),

@@ -114,6 +114,23 @@ class SQLiteIndex:
                     f"DELETE FROM {table} WHERE doc_id=? AND revision != ?", (doc_id, keep_revision or "")
                 )
 
+    def storage(self) -> dict[str, int]:
+        """File size, the part of it that is free (left by deleted passages and reused by new
+        ones), and the number of passages."""
+        with self.lock:
+            page = self.conn.execute("PRAGMA page_size").fetchone()[0]
+            pages = self.conn.execute("PRAGMA page_count").fetchone()[0]
+            free = self.conn.execute("PRAGMA freelist_count").fetchone()[0]
+            passages = self.conn.execute("SELECT count(*) FROM passages").fetchone()[0]
+        return {"bytes": page * pages, "free_bytes": page * free, "passages": int(passages)}
+
+    def compact(self) -> None:
+        """Give the free space back to the disk (VACUUM)."""
+        with self.lock:
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.conn.execute("VACUUM")
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def count_passages(self) -> int:
         with self.lock:
             return int(self.conn.execute("SELECT count(*) FROM passages").fetchone()[0])

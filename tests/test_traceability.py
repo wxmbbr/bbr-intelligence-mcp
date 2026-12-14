@@ -157,3 +157,27 @@ def test_detail_history_and_replace_routes(setup, monkeypatch):
 
     monkeypatch.setattr(mm, "pick_paths", lambda kind: {"cancelled": True, "paths": []})
     assert client.post("/api/replace", json={"path": path}).json() == {"cancelled": True}
+
+
+def test_repeated_updates_do_not_grow_the_index(tmp_path):
+    from conftest import make_service as mk
+
+    service = mk(tmp_path / "grow")
+    service.blobs = NoBlobStore()
+    root = tmp_path / "g"
+    root.mkdir()
+    m = Manager(service, root)
+    body = "\n\n".join(f"# Section {i}\n" + ("Edge distance and wedge seating text. " * 40) for i in range(40))
+    sizes = []
+    for round_ in range(8):
+        (root / "manual.md").write_text(body + f"\n\nround {round_}")
+        m.start_index_job(None); m.wait()
+        sizes.append(m.storage()["bytes"])
+        assert m.storage()["passages"] == service.index.count_passages() == m.scan()[0]["chunks"]
+    assert sizes[-1] <= sizes[1] * 1.15  # freed space is reused: no growth round after round
+    before = m.storage()
+    m.remove(["manual.md"])
+    assert m.storage()["passages"] == 0 and m.storage()["free_bytes"] > 0
+    after = m.compact()
+    assert after["bytes"] < before["bytes"] and after["free_bytes"] == 0
+    service.index.close()

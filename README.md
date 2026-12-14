@@ -37,7 +37,7 @@ bbr-mcp create-key --user portal --company '*' --role service --label "BBR porta
 # add documents: the first folder level is the topic
 bbr-mcp ingest "$HOME/BBR Documents/cmi/CMI manual.pdf" --path "cmi/CMI manual.pdf" --topics cmi,cmx
 bbr-mcp serve                   # http://127.0.0.1:8000/mcp
-pytest -q                       # 67 tests (69 with a test Postgres, see below)
+pytest -q                       # 68 tests (70 with a test Postgres, see below)
 ```
 
 The `local` embedding provider works offline and is fine for trying things out. For real
@@ -171,6 +171,11 @@ interrupted run continues where it stopped without paying twice. Preview shows h
   file instead, click **Replace…** on the indexed file and pick it in Finder: it is copied
   into the same folder, the old file is moved to `BBR_DATA_DIR/superseded/<date>/` (kept,
   not searchable), and indexing swaps them.
+* **Index size.** Updating a file deletes its old passages; SQLite reuses that space, so
+  repeated updates do not make the file grow (tested over 8 rounds). Size is about 13 KB per
+  passage (1536-dimension vector + text + keyword index), so a 100-page manual is about 2 MB.
+  The header shows the size and passage count; *Compact* gives free space back to the disk.
+  Past about 100,000 passages (about 1.3 GB) the page advises moving to Postgres + pgvector.
 * **Tracing documents.** Each file has a **History**: when it was indexed, updated,
   re-embedded, moved, replaced or removed, with the content hash, model, number of passages
   and document revision. A file moved or renamed (same content) is recognised and keeps its
