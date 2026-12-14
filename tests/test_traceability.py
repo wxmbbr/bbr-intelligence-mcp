@@ -197,7 +197,7 @@ def test_parse_eta_names(name, expected):
 def test_suggested_and_bulk_tags(tmp_path):
     from bbr_mcp.manager import suggest_topics
 
-    assert suggest_topics("02_CMI_ETA-06-0147_CMI_EN_Rev10.pdf") == ["cmi", "eta", "en", "cmx"]
+    assert suggest_topics("02_CMI_ETA-06-0147_CMI_EN_Rev10.pdf") == ["cmi", "eta", "en", "cmx", "pt"]
     assert suggest_topics("Notes 2024.pdf") == []
     root = tmp_path / "eta"
     root.mkdir()
@@ -208,11 +208,11 @@ def test_suggested_and_bulk_tags(tmp_path):
     service.blobs = NoBlobStore()
     m = Manager(service, root)
     r = rows(m)
-    assert r["02_CMI_ETA-06-0147_CMI_EN_Rev10.md"]["suggested_topics"] == ["cmi", "eta", "en", "cmx"]
+    assert r["02_CMI_ETA-06-0147_CMI_EN_Rev10.md"]["suggested_topics"] == ["cmi", "eta", "en", "cmx", "pt"]
     assert "suggested_topics" not in r["Notes 2024.md"]
     assert m.set_topics_bulk(list(r), suggested=True) == 2
     r = rows(m)
-    assert r["03_CME_ETA-07-0168_CME_EN_Rev6.md"]["topics"] == ["cme", "cmx", "en", "eta"]
+    assert r["03_CME_ETA-07-0168_CME_EN_Rev6.md"]["topics"] == ["cme", "cmx", "en", "eta", "pt"]
     assert "suggested_topics" not in r["03_CME_ETA-07-0168_CME_EN_Rev6.md"]
     client = TestClient(create_manager_app(m))
     assert client.post("/api/topics", json={"paths": ["Notes 2024.md"], "topics": "cmx, misc"}).json() == {"changed": 1}

@@ -88,8 +88,8 @@ class Taxonomy:
         for tag, entry in self.tags.items():
             if any(hit(alias) for alias in entry["aliases"] + [tag]):
                 found.append(tag)
-        for tag in list(found):
-            for implied in self.tags[tag]["implies"]:
+        for tag in found:  # grows while it runs: implied tags can imply more (cmi -> cmx -> pt)
+            for implied in self.tags.get(tag, {}).get("implies", []):
                 if implied not in found:
                     found.append(implied)
         return found
