@@ -99,7 +99,13 @@ so searches never see a half-indexed document.
 A page on your own computer to see and manage what is in the index: which files are
 new, changed, indexed or failed, their topic tags, and the chunks each file becomes.
 
-**Start it:** double-click **`BBR Document Manager.command`** in Finder. The first start
+**Start it from the Dock:** drag **`BBR Document Manager.app`** (in this folder) into the
+Dock and click it. It starts the manager in the background (no Terminal window) and opens
+the page; clicking it while the manager runs offers *Open* or *Stop it*. The log is
+`data/manager.log`. Keep the app inside this folder (the Dock keeps a shortcut to it).
+If macOS says it cannot check the app, right-click it in Finder, choose *Open*, then *Open*.
+
+**Or with a Terminal window (shows the log):** double-click **`BBR Document Manager.command`** in Finder. The first start
 creates `.venv`, installs everything and creates `.env` (add your `OPENAI_API_KEY` there);
 then it opens http://127.0.0.1:8100. Close the Terminal window to stop. For a Terminal
 shortcut, add this line to `~/.zshrc`:
