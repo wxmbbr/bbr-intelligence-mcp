@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bbr-intelligence-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Knowledge gateway (MCP server) for the BBR Intelligence Platform"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -17,6 +17,8 @@ dependencies = [
     "numpy>=1.26",
     "pypdf>=5.0,<7",
     "python-docx>=1.1,<2",
+    "pillow>=10",
+    "pypdfium2>=4.30",  # renders PDF pages for local vision models
 ]
 
 [project.optional-dependencies]
@@ -31,6 +33,9 @@ bbr-mcp = "bbr_mcp.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+bbr_mcp = ["manager_static/*", "bbr-taxonomy.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

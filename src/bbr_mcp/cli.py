@@ -1,4 +1,4 @@
-"""Command line: ``bbr-mcp serve | create-key | list-keys | revoke-key | ingest | reindex | sync``."""
+"""Command line: ``bbr-mcp serve | manager | import-openai | create-key | list-keys | revoke-key | ingest | reindex | sync``."""
 
 from __future__ import annotations
 
@@ -23,6 +23,22 @@ def cmd_serve(args) -> None:
 
     uvicorn.run("bbr_mcp.server:main_app", factory=True, host=args.host, port=args.port,
                 proxy_headers=True, forwarded_allow_ips="*")
+
+
+def cmd_manager(args) -> None:
+    from .manager import run_manager
+
+    run_manager(args.folders, args.host, args.port, args.company)
+
+
+def cmd_import_openai(args) -> None:
+    from .openai_import import import_vector_store
+
+    service = _service()
+    admin = Principal("cli", os.environ.get("USER", "cli"), ANY_COMPANY, "admin", None)
+    stats = import_vector_store(service, admin, args.vector_store_id, args.topics,
+                                args.company or service.settings.shared_company)
+    print(json.dumps(stats))
 
 
 def cmd_create_key(args) -> None:
@@ -78,6 +94,20 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("manager", help="local web page to manage documents and embeddings")
+    p.add_argument("folders", nargs="*",
+                   help="document folders to add as sources (read in place); more can be added on the page")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=int(os.environ.get("BBR_MANAGER_PORT", "8100")))
+    p.add_argument("--company", help="owner company of these documents (default: network-wide)")
+    p.set_defaults(func=cmd_manager)
+
+    p = sub.add_parser("import-openai", help="index the parsed text of files in an OpenAI vector store")
+    p.add_argument("vector_store_id", help="vs_...")
+    p.add_argument("--topics", required=True, help="tags for the imported files, e.g. cmi,cmx")
+    p.add_argument("--company")
+    p.set_defaults(func=cmd_import_openai)
 
     p = sub.add_parser("create-key", help="create a per-user API key")
     p.add_argument("--user", required=True, help="person or application name / email")

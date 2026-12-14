@@ -1,0 +1,84 @@
+#!/bin/bash
+# BBR Document Manager app: starts the manager in the background (no Terminal window)
+# and opens it in the browser. Clicking the app while it runs offers Open or Stop.
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+APP_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+REPO="$(dirname "$APP_DIR")"
+if [ ! -f "$REPO/pyproject.toml" ]; then  # the app was moved, e.g. to /Applications
+  REPO="$HOME/Homedevelopment/BBR_Intelligence_Platform/bbr-intelligence-mcp"
+fi
+cd "$REPO" 2>/dev/null || {
+  osascript -e 'display alert "BBR Document Manager" message "Cannot find the bbr-intelligence-mcp folder. Keep the app inside that folder."'
+  exit 1
+}
+
+notify() { osascript -e "display notification \"$1\" with title \"BBR Document Manager\"" >/dev/null 2>&1; }
+alert() { osascript -e "display alert \"BBR Document Manager\" message \"$1\"" >/dev/null 2>&1; }
+
+mkdir -p data
+LOG="$REPO/data/manager.log"
+PIDFILE="$REPO/data/manager.pid"
+PORT="${BBR_MANAGER_PORT:-8100}"
+URL="http://127.0.0.1:$PORT"
+
+running() { lsof -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; }
+
+if running; then
+  choice=$(osascript -e 'button returned of (display dialog "The BBR Document Manager is running." buttons {"Stop it", "Open"} default button "Open" with title "BBR Document Manager")' 2>/dev/null)
+  if [ "$choice" = "Stop it" ]; then
+    if [ -f "$PIDFILE" ]; then kill "$(cat "$PIDFILE")" 2>/dev/null; rm -f "$PIDFILE"; fi
+    sleep 1
+    running && lsof -tiTCP:"$PORT" -sTCP:LISTEN | xargs kill 2>/dev/null
+    notify "Stopped."
+  else
+    open "$URL"
+  fi
+  exit 0
+fi
+
+{
+  echo "=== $(date) starting"
+  if [ ! -x .venv/bin/python ]; then
+    PY=""
+    for candidate in python3.13 python3.12 python3.14 python3.11 python3; do
+      if command -v "$candidate" >/dev/null 2>&1 && \
+         "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+        PY="$candidate"; break
+      fi
+    done
+    [ -n "$PY" ] || { echo "no python >= 3.11"; exit 3; }
+    "$PY" -m venv .venv
+  fi
+  if ! [ -x .venv/bin/bbr-mcp ] || [ pyproject.toml -nt .venv/.bbr-installed ]; then
+    echo "installing"
+    .venv/bin/python -m pip install --quiet --upgrade pip
+    .venv/bin/python -m pip install --quiet -e ".[openai]" && touch .venv/.bbr-installed
+  fi
+} >>"$LOG" 2>&1 &
+SETUP=$!
+if ! [ -x .venv/bin/bbr-mcp ] || [ pyproject.toml -nt .venv/.bbr-installed ]; then
+  notify "Installing or updating (about a minute)..."
+fi
+wait $SETUP
+case $? in
+  0) ;;
+  3) alert "Python 3.11 or newer is needed. Install it with: brew install python@3.12"; exit 1 ;;
+  *) alert "Setup failed. See data/manager.log in the bbr-intelligence-mcp folder."; exit 1 ;;
+esac
+
+if [ ! -f .env ]; then
+  cp .env.example .env
+  notify "Created .env: add your OPENAI_API_KEY there for real embeddings."
+fi
+set -a; source .env; set +a
+
+nohup .venv/bin/bbr-mcp manager --port "$PORT" >>"$LOG" 2>&1 &
+echo $! > "$PIDFILE"
+
+for _ in $(seq 1 60); do
+  if running; then open "$URL"; exit 0; fi
+  if ! kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then break; fi
+  sleep 0.5
+done
+alert "The manager did not start. See data/manager.log in the bbr-intelligence-mcp folder."
+exit 1

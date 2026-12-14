@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from ..ranking import build_fts_query
-from .base import DOC_FIELDS, KEY_FIELDS
+from .base import ADDED_DOC_COLUMNS, DOC_FIELDS, KEY_FIELDS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 );
 """
 
-HIT_COLUMNS = "p.id, p.doc_id, d.path AS source, p.page, p.section, p.text"
+HIT_COLUMNS = "p.id, p.doc_id, d.path AS source, p.page, p.section, p.text, d.doc_number, d.doc_revision"
 
 
 class SQLiteIndex:
@@ -49,6 +49,10 @@ class SQLiteIndex:
             if str(path) != ":memory:":
                 self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.executescript(SCHEMA)
+            have = {r["name"] for r in self.conn.execute("PRAGMA table_info(documents)")}
+            for column in ADDED_DOC_COLUMNS:
+                if column not in have:
+                    self.conn.execute(f"ALTER TABLE documents ADD COLUMN {column} TEXT")
 
     def close(self) -> None:
         with self.lock:
@@ -110,6 +114,23 @@ class SQLiteIndex:
                     f"DELETE FROM {table} WHERE doc_id=? AND revision != ?", (doc_id, keep_revision or "")
                 )
 
+    def storage(self) -> dict[str, int]:
+        """File size, the part of it that is free (left by deleted passages and reused by new
+        ones), and the number of passages."""
+        with self.lock:
+            page = self.conn.execute("PRAGMA page_size").fetchone()[0]
+            pages = self.conn.execute("PRAGMA page_count").fetchone()[0]
+            free = self.conn.execute("PRAGMA freelist_count").fetchone()[0]
+            passages = self.conn.execute("SELECT count(*) FROM passages").fetchone()[0]
+        return {"bytes": page * pages, "free_bytes": page * free, "passages": int(passages)}
+
+    def compact(self) -> None:
+        """Give the free space back to the disk (VACUUM)."""
+        with self.lock:
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.conn.execute("VACUUM")
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def count_passages(self) -> int:
         with self.lock:
             return int(self.conn.execute("SELECT count(*) FROM passages").fetchone()[0])
@@ -133,7 +154,8 @@ class SQLiteIndex:
         order = np.argsort(-similarity)[:limit]
         hits = []
         for i in order:
-            hit = {k: rows[i][k] for k in ("id", "doc_id", "source", "page", "section", "text")}
+            hit = {k: rows[i][k] for k in ("id", "doc_id", "source", "page", "section", "text",
+                                           "doc_number", "doc_revision")}
             hit["distance"] = round(float(1.0 - similarity[i]), 4)
             hits.append(hit)
         return hits

@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BBR Document Manager</title>
+<link rel="icon" href="/static/favicon.png">
+<link rel="stylesheet" href="/static/manager.css">
+<script src="/static/manager.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><a href="https://www.bbrnetwork.com" target="_blank" rel="noopener" class="logo"><img src="/static/bbr-logo-round-white.png" alt="BBR" height="44"></a><div><h1>BBR Document Manager</h1><p id="root" class="muted">Loading…</p></div></div>
+  <nav class="views"><button id="nav-docs" class="on">Documents</button><button id="nav-admin">Admin</button></nav>
+  <div class="badges" id="badges"></div>
+</header>
+
+<div id="alerts"></div>
+
+<main id="view-admin" class="hidden">
+  <section class="panel">
+    <h2>Admin</h2>
+    <p class="muted small">Settings that shape the whole knowledge base. Starting with the tag list; more will follow here (access keys, companies, index health).</p>
+  </section>
+  <section class="panel" style="margin-top:16px">
+    <div class="admin-head"><h2>Tag list</h2><span class="muted small" id="taxonomy-file"></span><span class="spacer"></span>
+      <button id="btn-add-group">Add group</button></div>
+    <p class="muted small">Tags people and the portal search by. <b>Found in file names as</b>: words that suggest the tag (5+ letters also match inside words). <b>Also adds</b>: tags that come with it (cmi adds cmx). Rename, merge and delete also change the tags on your files and in the index (no new embeddings) and are noted in each file's History. Every change keeps a backup of the previous list.</p>
+    <div id="taxonomy-body"></div>
+  </section>
+</main>
+
+<main id="view-docs">
+  <section class="panel models" id="models"></section>
+  <section class="panel vision-bar" id="vision"></section>
+
+  <section class="panel summary">
+    <div class="chips" id="counts"></div>
+    <div class="actions">
+      <span class="muted small">Index everything new, or tick files below and use <b>Index selected</b>.</span>
+      <button id="btn-index" class="primary">Index all new and changed</button>
+      <button id="btn-refresh">Refresh</button>
+    </div>
+  </section>
+
+  <section class="panel job hidden" id="job">
+    <div class="job-head"><strong id="job-title">Indexing</strong><span id="job-text" class="muted"></span><button id="btn-cancel" class="ghost">Stop</button></div>
+    <div class="bar"><div id="job-bar"></div></div>
+    <ul id="job-errors" class="errors"></ul>
+  </section>
+
+  <section class="panel">
+    <div class="toolbar">
+      <input id="filter" type="search" placeholder="Filter files…" aria-label="Filter files">
+      <select id="topic-filter" aria-label="Topic"><option value="">All topics</option></select>
+      <select id="status-filter" aria-label="Status"><option value="">All statuses</option></select>
+      <span class="spacer"></span>
+      <span id="selected" class="muted"></span>
+      <button id="btn-sel-tags" disabled title="Give all ticked files the same tags">Set tags…</button>
+      <button id="btn-sel-suggest" disabled title="Tags from product codes in the file names, e.g. CMI → cmi, cmx">Use suggested tags</button>
+      <button id="btn-sel-index" disabled>Index selected</button>
+      <button id="btn-sel-reindex" disabled>Re-index selected</button>
+      <button id="btn-sel-remove" class="danger" disabled>Remove from index</button>
+      <button id="btn-sel-exclude" disabled title="Keep the selected files out of the index and hide them from the list">Exclude</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th class="c"><input type="checkbox" id="check-all" aria-label="Select all"></th>
+          <th>File</th><th>Topic tags</th><th>Status</th><th class="r">Chunks</th><th>Indexed</th><th></th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p id="empty" class="muted hidden">No supported files yet. Add a source folder below. Supported: PDF, Word, PowerPoint, Markdown, text, and photos or drawings (PNG, JPG, WEBP).</p>
+    </div>
+  </section>
+
+  <div class="two">
+    <section class="panel">
+      <h2>Source folders</h2>
+      <p class="muted small">Folders anywhere on this computer. Files are read where they are; nothing is copied. Choose per folder: <b>subfolders</b> (each subfolder is a topic) or <b>fixed tags</b> (every file gets the same tags).</p>
+      <div id="sources"></div>
+      <form id="add-source" class="add-source">
+        <select id="src-mode" aria-label="How to tag"><option value="subfolders">Subfolders are topics</option><option value="fixed">Same tags for all files</option></select>
+        <input id="src-topics" placeholder="tags, e.g. cmi, cmx" aria-label="Tags">
+        <button class="primary" type="submit">Add folder…</button>
+        <button id="btn-add-files" type="button">Add files…</button>
+        <input id="src-path" placeholder="or paste a folder path: /Users/you/Documents/CMI drawings" aria-label="Folder path">
+      </form>
+      <p class="muted small"><b>Add folder…</b> and <b>Add files…</b> open the Finder dialog. Adding only lists the files; nothing is embedded until you index all of them or the ones you tick.</p>
+    </section>
+    <section class="panel">
+      <h2>Try a search</h2>
+      <p class="muted small">Searches the same index the portal uses (keyword + meaning).</p>
+      <form id="search-form" class="search">
+        <input id="q" type="search" placeholder="e.g. edge distance CMI-BT 0.6-15" aria-label="Question">
+        <select id="q-topic" aria-label="Topic"><option value="">All topics</option></select>
+        <button class="primary">Search</button>
+      </form>
+      <ol id="hits" class="hits"></ol>
+    </section>
+  </div>
+
+<section class="panel compare-panel" id="compare-panel">
+  <h2>Compare online and local models</h2>
+  <p class="muted small">Index the same files in both collections, then ask a few real questions (one per line). Each model's top 3 passages are shown side by side; you judge which answers better.</p>
+  <form id="compare-form" class="compare-form">
+    <textarea id="compare-q" rows="4" placeholder="What is the minimum edge distance for CMI-BT 0.6-15?&#10;How are the wedges seated?&#10;Which saddle is used for stay cables?"></textarea>
+    <button class="primary">Compare</button>
+  </form>
+  <div id="compare-out"></div>
+</section>
+</main>
+
+<aside id="drawer" class="drawer hidden" aria-live="polite">
+  <div class="drawer-head"><h2 id="drawer-title"></h2><button id="drawer-close" class="ghost" aria-label="Close">✕</button></div>
+  <div id="drawer-body"></div>
+</aside>
+<footer class="foot"><a href="https://www.bbrnetwork.com" target="_blank" rel="noopener"><img src="/static/bbr-network-white.png" alt="BBR - A Global Network of Experts" height="30"></a></footer>
+<div id="toast" class="toast hidden"></div>
+</body>
+</html>
