@@ -6,12 +6,13 @@ code{background:#0a1626;border:1px solid var(--line);border-radius:4px;padding:0
 .muted{color:var(--muted)}.small{font-size:12.5px}.hidden{display:none!important}
 .top{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:18px 28px;border-bottom:1px solid var(--line);background:var(--bbr);position:sticky;top:0;z-index:5}
 .brand{display:flex;gap:12px;align-items:center}.brand p{margin:2px 0 0;font-size:12.5px;word-break:break-all}
-.logo{display:block;line-height:0}.logo img{height:38px;width:auto}.divider{width:1px;height:38px;background:#ffffff40}
+.logo{display:block;line-height:0}.logo img{height:44px;width:auto}
+.foot{display:flex;justify-content:center;padding:8px 0 36px}.foot img{height:30px;width:auto}
 h1{font-weight:600;letter-spacing:.01em}
 .badges{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .badge{border:1px solid var(--line);background:#0a1626;border-radius:999px;padding:4px 10px;font-size:12px;white-space:nowrap}
 .badge b{color:var(--cyan);font-weight:600}
-main{padding:20px 28px 60px;display:flex;flex-direction:column;gap:16px;max-width:1500px;margin:0 auto}
+main{padding:20px 28px 28px;display:flex;flex-direction:column;gap:16px;max-width:1500px;margin:0 auto}
 .panel{background:linear-gradient(180deg,#05224d,#03193b);border:1px solid var(--line);border-radius:14px;padding:16px}
 .summary{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .chips{display:flex;gap:8px;flex-wrap:wrap}
