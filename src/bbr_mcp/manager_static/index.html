@@ -16,6 +16,8 @@
 <div id="alerts"></div>
 
 <main>
+  <section class="panel vision-bar" id="vision"></section>
+
   <section class="panel summary">
     <div class="chips" id="counts"></div>
     <div class="actions">
@@ -49,15 +51,22 @@
         </tr></thead>
         <tbody id="rows"></tbody>
       </table>
-      <p id="empty" class="muted hidden">No supported files yet. Put PDF, Word, PowerPoint, Markdown or text files (and, with the vision step, photos and drawings) in topic folders such as <code>cmi/</code>.</p>
+      <p id="empty" class="muted hidden">No supported files yet. Add a source folder below. Supported: PDF, Word, PowerPoint, Markdown, text, and photos or drawings (PNG, JPG, WEBP).</p>
     </div>
   </section>
 
   <div class="two">
     <section class="panel">
-      <h2>Folder tags</h2>
-      <p class="muted small">Each top-level folder is a topic. Add extra tags here (saved in <code>bbr-topics.json</code> in your folder), then index to apply them.</p>
-      <div id="folders"></div>
+      <h2>Source folders</h2>
+      <p class="muted small">Folders anywhere on this computer. Files are read where they are; nothing is copied. Choose per folder: <b>subfolders</b> (each subfolder is a topic) or <b>fixed tags</b> (every file gets the same tags).</p>
+      <div id="sources"></div>
+      <form id="add-source" class="add-source">
+        <input id="src-path" placeholder="/Users/you/Documents/CMI drawings" aria-label="Folder path" required>
+        <select id="src-mode" aria-label="How to tag"><option value="subfolders">Subfolders are topics</option><option value="fixed">Same tags for all files</option></select>
+        <input id="src-topics" placeholder="tags, e.g. cmi, cmx" aria-label="Tags">
+        <button class="primary">Add folder</button>
+      </form>
+      <p class="muted small">Tip: in Finder, select the folder and press ⌥⌘C to copy its path.</p>
     </section>
     <section class="panel">
       <h2>Try a search</h2>

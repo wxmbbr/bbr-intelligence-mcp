@@ -9,8 +9,9 @@ const STATUS = {
   "old-model": ["Old model", "Embedded with another model"],
   indexed: ["Indexed", "Up to date"],
   failed: ["Failed", "Indexing failed; see the reason"],
-  "needs-vision": ["Needs vision", "Photos and drawings need the vision step"],
-  missing: ["Not in folder", "In the index, but the file is no longer in your folder"],
+  "needs-vision": ["Needs vision", "Switch on picture description to index photos and drawings"],
+  missing: ["Not in folder", "In the index, but the file is no longer in any source folder"],
+  imported: ["Imported", "Text imported from an OpenAI vector store"],
 };
 
 let state = null;
@@ -52,20 +53,19 @@ function toast(message, bad = false) {
 
 const when = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "");
 const size = (n) => (n == null ? "" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
-const money = (n) => (n == null ? "unknown" : n < 0.01 ? `< $0.01` : `$${n.toFixed(2)}`);
+const money = (n, digits = 2) => (n == null ? "unknown" : n < 10 ** -digits ? `< $${(10 ** -digits).toFixed(digits)}` : `$${n.toFixed(digits)}`);
 
 // ------------------------------------------------------------------ rendering
 function renderHeader() {
-  $("root").textContent = state.root;
-  const badges = $("badges");
-  badges.replaceChildren(
+  const n = state.sources.length;
+  $("root").textContent = n ? `${n} source folder${n > 1 ? "s" : ""} · index in ${state.data_dir}` : "No source folder yet: add one below";
+  $("badges").replaceChildren(
     el("span", { class: "badge", title: "Embedding model and size of this collection" }, "Model ", el("b", { text: state.model })),
-    el("span", { class: "badge", title: "Photos, drawings and scanned PDFs are described by this model" },
-      "Vision ", el("b", { text: state.vision_model || "off" })),
     el("span", { class: "badge", title: state.data_dir }, "Company ", el("b", { text: state.company }), " · region ", el("b", { text: state.region })),
     el("span", { class: "badge", title: "Chunk size and overlap in characters (about 4 characters per token)" },
       "Chunks ", el("b", { text: `${state.chunk_size}/${state.chunk_overlap}` })),
   );
+  renderVision();
   const alerts = [];
   if (state.offline_model) {
     alerts.push(el("div", { class: "alert info" },
@@ -79,6 +79,32 @@ function renderHeader() {
       el("button", { class: "primary", onclick: migrate, text: `Re-embed everything with ${state.model}` })));
   }
   $("alerts").replaceChildren(...alerts);
+}
+
+function renderVision() {
+  const v = state.vision;
+  const input = el("input", { type: "checkbox", checked: v.on, disabled: !v.available, onchange: async (e) => {
+    try { await api("/api/vision", { on: e.target.checked }); await refresh(); }
+    catch (err) { e.target.checked = !e.target.checked; toast(err.message, true); }
+  } });
+  const sw = el("label", { class: "switch" + (v.available ? "" : " disabled") }, input, el("span", { class: "track" }),
+    el("strong", { text: "Describe pictures and drawings" }));
+  const info = [];
+  if (!v.available) {
+    info.push("Needs an OpenAI API key (OPENAI_API_KEY in .env), then restart.");
+  } else if (v.on) {
+    info.push(`${v.model} describes every photo, drawing and PDF page without text; the description is embedded.`);
+    if (v.per_item_usd != null) info.push(`About ${money(v.per_item_usd, 3)} per picture.`);
+  } else {
+    info.push("Off: photos and drawings are skipped.");
+  }
+  const parts = [sw, el("span", { class: "muted small", text: info.join(" ") })];
+  if (v.pending_pictures) {
+    parts.push(el("span", { class: "warnline", text: `${v.pending_pictures} picture(s) waiting` +
+      (v.on && v.pending_cost_usd != null ? `, about ${money(v.pending_cost_usd)} to describe` : "") }));
+  }
+  if (v.spent_usd) parts.push(el("span", { class: "muted small", text: `Spent since start: about ${money(v.spent_usd)}` }));
+  $("vision").replaceChildren(...parts);
 }
 
 function renderCounts() {
@@ -129,7 +155,7 @@ function renderRows() {
     const status = el("div", {}, el("span", { class: `status s-${f.status}`, title: STATUS[f.status][1], text: STATUS[f.status][0] }));
     if (f.error) status.append(el("div", { class: "err", text: f.error }));
     const actions = el("td", { class: "row-actions" });
-    if (f.status !== "missing" && f.status !== "needs-vision") {
+    if (!["missing", "imported", "needs-vision"].includes(f.status)) {
       actions.append(
         el("button", { class: "link", onclick: () => openPreview(f), text: "Preview" }),
         el("button", { class: "link", onclick: () => openTags(f), text: "Tags" }),
@@ -162,18 +188,46 @@ function renderSelection() {
   $("btn-sel-remove").disabled = !n || busy;
 }
 
-function renderFolders() {
-  const rows = state.folders.map((folder) => {
-    const current = state.folder_topics[folder] || [folder.toLowerCase()];
-    const input = el("input", { value: current.join(", "), "aria-label": `Tags for ${folder}` });
-    return el("div", { class: "folder" },
-      el("span", { class: "fname", text: `${folder}/` }), input,
-      el("button", { onclick: async () => {
-        try { await api("/api/topics", { folder, topics: input.value }); toast(`Tags saved for ${folder}/`); await refresh(); }
-        catch (e) { toast(e.message, true); }
-      }, text: "Save" }));
+function tagEditor(value, onSave, label) {
+  const input = el("input", { value: value.join(", "), "aria-label": label });
+  const save = el("button", { text: "Save", onclick: async () => {
+    try { await onSave(input.value); toast("Saved. Index to apply the new tags (no new embeddings needed)."); await refresh(); }
+    catch (e) { toast(e.message, true); }
+  } });
+  return [input, save];
+}
+
+function renderSources() {
+  const blocks = state.sources.map((src) => {
+    const mode = el("select", { "aria-label": "How to tag", onchange: async (e) => {
+      try { await api("/api/sources", { action: "update", id: src.id, mode: e.target.value }); await refresh(); }
+      catch (err) { toast(err.message, true); await refresh(); }
+    } }, el("option", { value: "subfolders", text: "Subfolders are topics" }), el("option", { value: "fixed", text: "Same tags for all files" }));
+    mode.value = src.mode;
+    const head = el("div", { class: "source-head" },
+      el("span", { class: "path", text: src.path }),
+      el("span", { class: "muted small", text: `${src.files} file(s)` + (src.prefix ? ` · listed as ${src.prefix}/…` : "") }),
+      mode,
+      el("button", { class: "ghost", title: "Stop using this folder (your files are not touched)", text: "Remove", onclick: async () => {
+        if (!confirm(`Stop using ${src.path}? Its indexed files stay searchable until you remove them from the index.`)) return;
+        try { await api("/api/sources", { action: "remove", id: src.id }); await refresh(); } catch (e) { toast(e.message, true); }
+      } }));
+    const body = [];
+    if (!src.exists) body.push(el("div", { class: "err", text: "Folder not found (moved, renamed or on a disconnected drive)." }));
+    const saveSource = (t) => api("/api/sources", { action: "update", id: src.id, topics: t });
+    if (src.mode === "fixed") {
+      body.push(el("div", { class: "sub" }, el("span", { class: "fname muted", text: "All files" }), ...tagEditor(src.topics, saveSource, "Tags for all files")));
+    } else {
+      for (const sub of src.subfolders) {
+        body.push(el("div", { class: "sub" }, el("span", { class: "fname", text: `${sub.name}/` }),
+          ...tagEditor(sub.topics, (t) => api("/api/topics", { source: src.id, folder: sub.name, topics: t }), `Tags for ${sub.name}`)));
+      }
+      body.push(el("div", { class: "sub" }, el("span", { class: "fname muted", text: "Files at top level" }),
+        ...tagEditor(src.topics, saveSource, "Tags for top-level files")));
+    }
+    return el("div", { class: "source" }, head, ...body);
   });
-  $("folders").replaceChildren(...(rows.length ? rows : [el("p", { class: "muted small", text: "No topic folders yet." })]));
+  $("sources").replaceChildren(...(blocks.length ? blocks : [el("p", { class: "muted small", text: "No source folders yet." })]));
 }
 
 function renderTopics() {
@@ -195,6 +249,7 @@ function renderJob(job) {
   if (job.unchanged) parts.push(`${job.unchanged} unchanged`);
   if (job.failed) parts.push(`${job.failed} failed`);
   if (job.tokens) parts.push(`≈${job.tokens.toLocaleString()} tokens` + (job.cost_usd != null ? ` (${money(job.cost_usd)})` : ""));
+  if (job.vision_calls) parts.push(`${job.vision_calls} picture(s) described` + (job.vision_cost_usd != null ? ` (about ${money(job.vision_cost_usd)})` : ""));
   if (job.current) parts.push(`now: ${job.current}`);
   $("job-text").textContent = parts.join(" · ");
   $("job-bar").style.width = `${job.total ? (100 * job.done) / job.total : 100}%`;
@@ -211,7 +266,7 @@ function render() {
   renderTopics();
   renderRows();
   renderSelection();
-  renderFolders();
+  renderSources();
   renderJob(state.job);
 }
 
@@ -274,21 +329,28 @@ function openDrawer(title, ...content) {
   $("drawer").classList.remove("hidden");
 }
 
-async function openPreview(f) {
-  if (f.kind === "image" && !confirm("Previewing a photo or drawing calls the vision model once (the description is then cached). Continue?")) return;
-  openDrawer(f.path, el("p", { class: "muted", text: "Extracting text and chunks (nothing is embedded)…" }));
+async function openPreview(f, describe = false) {
+  openDrawer(f.path, el("p", { class: "muted", text: describe ? "Describing with the vision model…" : "Extracting text and chunks (nothing is embedded)…" }));
   try {
-    const p = await api(`/api/preview?path=${encodeURIComponent(f.path)}`);
+    const p = await api(`/api/preview?path=${encodeURIComponent(f.path)}${describe ? "&describe=1" : ""}`);
     const info = el("dl", { class: "kv" },
       el("dt", { text: "Chunks" }), el("dd", { text: String(p.passages.length) }),
       el("dt", { text: "Tokens (approx.)" }), el("dd", { text: p.tokens.toLocaleString() }),
-      el("dt", { text: "Embedding cost" }), el("dd", { text: `${money(p.cost_usd)} with ${p.model}` }),
+      el("dt", { text: "Embedding cost" }), el("dd", { text: `${money(p.cost_usd, 4)} with ${p.model}` }),
       el("dt", { text: "Topic tags" }), el("dd", { text: (p.topics || []).join(", ") || "none" }),
       el("dt", { text: "Status" }), el("dd", { text: STATUS[f.status][0] }));
+    const extra = [];
+    if (p.vision_needed.length) {
+      const what = f.kind === "image" ? "This picture" : (p.vision_needed.length === 1 ? `Page ${p.vision_needed[0]} has` : `Pages ${p.vision_needed.join(", ")} have`) + " no text (drawing or scan) and";
+      extra.push(el("div", { class: "alert info", style: "margin:0 0 12px" },
+        `${what} will be described by the vision model when indexed` + (p.vision_cost_usd != null ? ` (about ${money(p.vision_cost_usd, 3)}).` : "."),
+        p.vision_on ? el("button", { onclick: () => openPreview(f, true), text: "Describe now" }) : " Picture description is off."));
+    }
     const chunks = p.passages.map((c, i) => el("div", { class: "chunk" },
       el("div", { class: "meta", text: [`#${i + 1}`, c.page && `page ${c.page}`, c.section && `§ ${c.section}`, `≈${c.tokens} tokens`].filter(Boolean).join(" · ") }),
       el("pre", { text: c.text })));
-    openDrawer(f.path, info, ...(chunks.length ? chunks : [el("p", { class: "err", text: "No text found in this file." })]));
+    const empty = !chunks.length && !p.vision_needed.length ? [el("p", { class: "err", text: "No text found in this file." })] : [];
+    openDrawer(f.path, info, ...extra, ...chunks, ...empty);
   } catch (e) {
     openDrawer(f.path, el("p", { class: "err", text: e.message }));
   }
@@ -333,7 +395,21 @@ async function runSearch(event) {
 // ------------------------------------------------------------------ wiring
 document.addEventListener("DOMContentLoaded", () => {
   $("btn-refresh").onclick = refresh;
-  $("btn-index").onclick = () => indexPaths([]);
+  $("btn-index").onclick = () => {
+    const v = state.vision;
+    if (v.on && v.pending_pictures && v.pending_cost_usd != null &&
+        !confirm(`This also describes ${v.pending_pictures} picture(s) with ${v.model} (about ${money(v.pending_cost_usd)}), plus any PDF pages without text. Continue?`)) return;
+    indexPaths([]);
+  };
+  $("add-source").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const src = await api("/api/sources", { action: "add", path: $("src-path").value, mode: $("src-mode").value, topics: $("src-topics").value });
+      $("src-path").value = ""; $("src-topics").value = "";
+      toast(`Added ${src.path}`);
+      await refresh();
+    } catch (err) { toast(err.message, true); }
+  };
   $("btn-cancel").onclick = () => api("/api/cancel", {}).catch((e) => toast(e.message, true));
   $("btn-sel-index").onclick = () => indexPaths([...selected].filter((p) => state.files.find((f) => f.path === p && f.status !== "missing")));
   $("btn-sel-reindex").onclick = () => indexPaths([...selected].filter((p) => state.files.find((f) => f.path === p && f.status !== "missing")), true);

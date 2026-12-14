@@ -37,7 +37,7 @@ bbr-mcp create-key --user portal --company '*' --role service --label "BBR porta
 # add documents: the first folder level is the topic
 bbr-mcp ingest "$HOME/BBR Documents/cmi/CMI manual.pdf" --path "cmi/CMI manual.pdf" --topics cmi,cmx
 bbr-mcp serve                   # http://127.0.0.1:8000/mcp
-pytest -q                       # 30 tests (32 with a test Postgres, see below)
+pytest -q                       # 35 tests (37 with a test Postgres, see below)
 ```
 
 The `local` embedding provider works offline and is fine for trying things out. For real
@@ -101,32 +101,54 @@ new, changed, indexed or failed, their topic tags, and the chunks each file beco
 
 ```bash
 set -a; source .env; set +a            # BBR_EMBEDDING_PROVIDER=openai + OPENAI_API_KEY for real use
-bbr-mcp manager "$HOME/BBR Documents"   # open http://127.0.0.1:8100
+bbr-mcp manager "$HOME/BBR Documents"   # open http://127.0.0.1:8100 and add more folders there
 ```
 
-* **Your folder is the master copy.** The first folder level is the topic (`cmi/...` ->
-  `cmi`). Extra tags per folder are edited on the page and saved in `bbr-topics.json`;
-  tags for a single file are kept in the manager's own manifest.
+* **Several source folders, read in place.** Add any folders on your computer (on the page,
+  or as extra arguments). Nothing is copied: the manager reads the files where they are and
+  keeps no second copy (`BBR_BLOB_BACKEND=none` unless you set another). Per folder you
+  choose how tags are set:
+  * *Subfolders are topics*: `cmi/...` -> `cmi`. Change a subfolder's tags on the page; an
+    existing `bbr-topics.json` in the folder is respected.
+  * *Same tags for all files*: e.g. a "CMI drawings" folder where every file gets `cmi, cmx`.
+
+  The first folder keeps plain paths (`cmi/manual.pdf`); later folders get a short prefix
+  (`cmi-drawings/2025/GA-001.pdf`) so names never clash. Settings are in
+  `BBR_DATA_DIR/sources.json`; nothing is written into your folders.
+* **Pictures and drawings.** With an OpenAI key, picture description is on by default: every
+  photo or drawing (.png/.jpg/.webp) and every PDF page without text (a drawing or scan) is
+  described by a vision model (`gpt-6.2-sol`, about $0.01 per picture), and that description
+  is embedded with the page number. The page shows the estimated cost before indexing, the
+  amount spent, and an on/off switch. Descriptions are cached, so re-indexing is free.
 * **Statuses**: *New*, *Changed* (file hash differs), *Tags changed* (applied without new
-  embeddings), *Old model*, *Indexed*, *Failed* (with the reason), *Needs vision*, and
-  *Not in folder* (still indexed, file deleted locally).
+  embeddings), *Old model*, *Indexed*, *Failed* (with the reason), *Needs vision*,
+  *Not in folder* (still indexed, file gone) and *Imported* (from OpenAI, see below).
 * **Actions**: index everything new or changed, index / re-index / remove selected files,
   preview chunks with a token and cost estimate (nothing is embedded), try a search.
   *Remove* takes a file out of the index; it never deletes your file.
 * **Same index as the MCP server.** The page calls the same ingest code as `bbr-mcp serve`
   and writes to the same `BBR_DATA_DIR`, so the portal finds what you index here.
-  A copy of each indexed original is kept under `BBR_DATA_DIR/originals` so the index can be
-  rebuilt (for example on a new model) without your folder.
 * **One model per collection.** The model name and size are stored with every document.
   If you change `BBR_EMBEDDING_MODEL` or `BBR_EMBEDDING_DIM`, indexing pauses and the page
   offers one button to re-embed everything with the new model. Or start a second
   collection by pointing `BBR_DATA_DIR` elsewhere (this is how a later Ollama/local backup
   would run beside OpenAI).
 * **File types**: PDF, Word (.docx), PowerPoint (.pptx, one page per slide, speaker notes
-  included), Markdown and text. With `BBR_VISION_MODEL` set, photos and drawings
-  (.png/.jpg/.webp) and PDFs without a text layer are described by a vision model first;
-  the description is cached in `BBR_DATA_DIR/descriptions` and embedded as text.
+  included), Markdown, text, and pictures.
 * It listens on 127.0.0.1 only, has no login, and refuses requests from other web sites.
+
+### Bringing over documents that only exist in OpenAI
+
+OpenAI does not hand out the vectors in a vector store (and vectors from two models must
+not be mixed anyway), but it does return the parsed text of each file. This indexes that
+text here, re-embedded with this collection's model:
+
+```bash
+bbr-mcp import-openai vs_abc123 --topics cmi,cmx
+```
+
+Imported files appear as `openai-import/<store>/<file>.md` with status *Imported*. Page
+numbers and headings are lost, so where you still have the original file, index that instead.
 
 ## Production layout (when you are ready, nothing is deployed yet)
 
@@ -161,7 +183,8 @@ src/bbr_mcp/
   auth.py        API keys, roles, service keys, topic limits
   ranking.py     topic tags, safe keyword queries, rank fusion + re-rank (shared with the trial)
   extract.py     PDF / Word / PowerPoint / Markdown / text -> passages with page and section
-  vision.py      optional: photos, drawings, scanned PDFs -> text via a vision model
+  vision.py      photos, drawings, PDF pages without text -> text via a vision model
+  openai_import.py  import parsed text from OpenAI vector stores
   manager.py     local document manager page (bbr-mcp manager) + its manifest
   manager_static/ the page itself (HTML, CSS, JS; no build step)
   embeddings.py  OpenAI-compatible or offline embeddings

@@ -32,8 +32,13 @@ class Settings:
     embedding_provider: str = "local"
     embedding_model: str = "text-embedding-3-large"
     embedding_dim: int = 1536
-    # Optional vision step for photos, drawings and scanned PDFs (empty = off).
-    vision_model: str = ""
+    # Vision step for photos, drawings and PDF pages without text: auto (on when an
+    # OpenAI key is set), on, or off.
+    vision: str = "auto"
+    vision_model: str = "gpt-6.2-sol"
+    # PDF pages with fewer characters than this are treated as drawings or scans.
+    vision_pdf_min_chars: int = 200
+    vision_max_pages: int = 40
     openai_api_key: str = ""
     openai_base_url: str = ""
     # Where this deployment keeps data ("eu", "ch", "cn", ...). Recorded on every
@@ -60,7 +65,10 @@ class Settings:
         s.s3_prefix = _env("BBR_S3_PREFIX", "bbr-documents/")
         s.embedding_provider = _env("BBR_EMBEDDING_PROVIDER", "local").lower()
         s.embedding_model = _env("BBR_EMBEDDING_MODEL", "text-embedding-3-large")
-        s.vision_model = _env("BBR_VISION_MODEL")
+        s.vision = _env("BBR_VISION", "auto").lower()
+        s.vision_model = _env("BBR_VISION_MODEL", "gpt-6.2-sol")
+        s.vision_pdf_min_chars = int(_env("BBR_VISION_PDF_MIN_CHARS", "200"))
+        s.vision_max_pages = int(_env("BBR_VISION_MAX_PAGES", "40"))
         default_dim = "1536" if s.embedding_provider == "openai" else "384"
         s.embedding_dim = int(_env("BBR_EMBEDDING_DIM", default_dim))
         s.openai_api_key = _env("OPENAI_API_KEY")

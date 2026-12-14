@@ -6,13 +6,18 @@ text is chunked and embedded like any other document.
 
 Descriptions are cached by file hash in ``BBR_DATA_DIR/descriptions`` so a
 re-index (for example after changing the embedding model) does not pay for the
-vision call again. Turned on by setting ``BBR_VISION_MODEL``.
+vision call again.
+
+On by default when the embeddings run on OpenAI (``BBR_VISION=auto``); every picture
+and every PDF page without a text layer is then described. ``BBR_VISION=off`` turns it
+off; ``BBR_VISION_MODEL`` picks the model (default ``gpt-6.2-sol``).
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import threading
 from pathlib import Path
 
 from .config import Settings
@@ -29,6 +34,20 @@ an engineer can find it by searching text. Include, when present:
 - For a photo: what is shown, the construction stage, visible labels
 
 Transcribe text exactly; do not guess values you cannot read. Write "(illegible)" instead."""
+
+# US$ per 1M tokens (input, output) for the cost estimate; check current prices.
+VISION_PRICES = {"gpt-6.2-sol": (2.0, 10.0), "gpt-6.1-sol": (2.0, 10.0), "gpt-6.1-terra": (0.5, 2.5),
+                 "gpt-6.2-astra": (8.0, 40.0)}
+# A typical drawing or photo: about 1,500 input tokens (image + prompt), 600 output tokens.
+TYPICAL_TOKENS = (1500, 600)
+
+
+def estimate_cost(model: str, items: int) -> float | None:
+    price = VISION_PRICES.get(model)
+    if price is None:
+        return None
+    return items * (TYPICAL_TOKENS[0] * price[0] + TYPICAL_TOKENS[1] * price[1]) / 1e6
+
 
 MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
         ".pdf": "application/pdf"}
@@ -48,12 +67,26 @@ class OpenAIDescriber:
         self.client = client
         self.model = settings.vision_model
         self.cache = Path(settings.data_dir) / "descriptions"
+        self.enabled = True  # the manager page can switch this off while running
+        self.calls = self.input_tokens = self.output_tokens = 0
+        self.lock = threading.Lock()
 
-    def __call__(self, filename: str, data: bytes) -> str:
-        sha = hashlib.sha256(data).hexdigest()
+    def cached(self, cache_key: str) -> bool:
+        return (self.cache / f"{cache_key}.md").exists()
+
+    def cost_so_far(self) -> float | None:
+        price = VISION_PRICES.get(self.model)
+        if price is None:
+            return None
+        return (self.input_tokens * price[0] + self.output_tokens * price[1]) / 1e6
+
+    def __call__(self, filename: str, data: bytes, cache_key: str | None = None) -> str:
+        sha = cache_key or hashlib.sha256(data).hexdigest()
         cached = self.cache / f"{sha}.md"
         if cached.exists():
             return cached.read_text("utf-8")
+        if not self.enabled:
+            raise ValueError("Picture description is switched off")
         suffix = "." + filename.rsplit(".", 1)[-1].lower()
         url = f"data:{MIME.get(suffix, 'application/octet-stream')};base64,{base64.b64encode(data).decode()}"
         if suffix == ".pdf":
@@ -64,6 +97,11 @@ class OpenAIDescriber:
             model=self.model,
             input=[{"role": "user", "content": [{"type": "input_text", "text": PROMPT}, part]}],
         )
+        usage = getattr(response, "usage", None)
+        with self.lock:
+            self.calls += 1
+            self.input_tokens += int(getattr(usage, "input_tokens", 0) or TYPICAL_TOKENS[0])
+            self.output_tokens += int(getattr(usage, "output_tokens", 0) or TYPICAL_TOKENS[1])
         text = (response.output_text or "").strip()
         if not text:
             raise ValueError("The vision model returned no description")
@@ -74,4 +112,9 @@ class OpenAIDescriber:
 
 
 def make_describer(settings: Settings):
-    return OpenAIDescriber(settings) if settings.vision_model else None
+    """The vision step, or None when it is off or there is no OpenAI key."""
+    if settings.vision == "off" or not settings.vision_model:
+        return None
+    if settings.vision == "auto" and not settings.openai_api_key:
+        return None
+    return OpenAIDescriber(settings)

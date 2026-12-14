@@ -13,7 +13,8 @@ from .auth import ANY_COMPANY, AuthError, Principal, allowed_topic, normalize_co
 from .blobstore import BlobStore
 from .config import Settings
 from .embeddings import Embedder
-from .extract import ALLOWED_EXTENSIONS, ALLOWED_TYPES_TEXT, Describer, extract_passages, is_image
+from .extract import (ALLOWED_EXTENSIONS, ALLOWED_TYPES_TEXT, Describer, extract_passages, is_image,
+                      pdf_vision_pages)
 from .index.base import IndexStore
 from .ranking import fuse_and_rerank, parse_topics
 
@@ -84,21 +85,38 @@ class KnowledgeService:
                 f"BBR_DATA_DIR for the new model."
             )
 
-    def extract(self, path: str, data: bytes) -> list:
-        return extract_passages(path, data, self.settings.chunk_size, self.settings.chunk_overlap,
-                                self.describer)
+    @property
+    def vision_on(self) -> bool:
+        return self.describer is not None and getattr(self.describer, "enabled", True)
 
-    def preview(self, path: str, data: bytes) -> dict[str, Any]:
-        """Chunks a file would produce, without embedding anything (images still need the
-        vision step, which is cached)."""
-        passages = self.extract(normalize_path(path), data)
+    def extract(self, path: str, data: bytes, describe: bool = True) -> list:
+        return extract_passages(path, data, self.settings.chunk_size, self.settings.chunk_overlap,
+                                self.describer if describe and self.vision_on else None,
+                                self.settings.vision_pdf_min_chars, self.settings.vision_max_pages)
+
+    def preview(self, path: str, data: bytes, describe: bool = False) -> dict[str, Any]:
+        """Chunks a file would produce, without embedding anything. Pictures and PDF pages
+        without text are only described (one paid vision call each, then cached) when
+        ``describe`` is true; otherwise the preview says which pages need it."""
+        path = normalize_path(path)
+        vision_pages: list[int] = []
+        if is_image(path):
+            if not describe or not self.vision_on:
+                return {"passages": [], "tokens": 0, "model": self.embedder.name, "described": False,
+                        "vision_needed": [1], "vision_on": self.vision_on}
+        elif path.lower().endswith(".pdf"):
+            vision_pages = pdf_vision_pages(data, self.settings.vision_pdf_min_chars)
+            vision_pages = vision_pages[: self.settings.vision_max_pages]
+        passages = self.extract(path, data, describe=describe)
         tokens = sum(estimate_tokens(p.text) for p in passages)
         return {
             "passages": [{"page": p.page or None, "section": p.section, "text": p.text,
                           "tokens": estimate_tokens(p.text)} for p in passages],
             "tokens": tokens,
             "model": self.embedder.name,
-            "described": is_image(path),
+            "described": describe and self.vision_on and (is_image(path) or bool(vision_pages)),
+            "vision_needed": [] if describe and self.vision_on else vision_pages,
+            "vision_on": self.vision_on,
         }
 
     # ------------------------------------------------------------------ visibility

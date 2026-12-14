@@ -21,8 +21,30 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_EXTENSIONS = TEXT_EXTENSIONS | IMAGE_EXTENSIONS
 ALLOWED_TYPES_TEXT = "PDF, DOCX, PPTX, Markdown, TXT, PNG/JPG/WEBP"
 
-# A describer turns an image or a text-less PDF into Markdown: (filename, data) -> text.
-Describer = Callable[[str, bytes], str]
+# A describer turns an image or a PDF page into Markdown:
+# (filename, data, cache_key) -> text. See vision.py.
+Describer = Callable[..., str]
+
+PDF_MIN_CHARS = 200  # a PDF page with less text than this is treated as a drawing or scan
+PDF_MAX_VISION_PAGES = 40
+
+
+def _single_page_pdf(reader, index: int) -> bytes:
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_page(reader.pages[index])
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def pdf_vision_pages(data: bytes, min_chars: int = PDF_MIN_CHARS) -> list[int]:
+    """1-based numbers of PDF pages with (almost) no text: drawings, photos, scans."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    return [n for n, page in enumerate(reader.pages, 1) if len((page.extract_text() or "").strip()) < min_chars]
 
 PAGE_MARKER = re.compile(r"^\s*<!--\s*(?:SOURCE_PDF_PAGE|SOURCE_PAGE|PAGE)\s*:\s*(\d+)\s*-->\s*$", re.I)
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*$")
@@ -114,9 +136,37 @@ def is_image(filename: str) -> bool:
     return ("." + filename.rsplit(".", 1)[-1].lower()) in IMAGE_EXTENSIONS
 
 
+def _pdf_passages(filename: str, data: bytes, size: int, overlap: int, describe: Describer | None,
+                  min_chars: int, max_vision_pages: int) -> list[Passage]:
+    """Text pages are read directly. With ``describe``, pages with (almost) no text --
+    drawings, photos, scans -- are described by the vision model, page by page."""
+    import hashlib
+
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    sha = hashlib.sha256(data).hexdigest()
+    passages: list[Passage] = []
+    described = 0
+    for number, page in enumerate(reader.pages, 1):
+        text = page.extract_text() or ""
+        if describe is not None and len(text.strip()) < min_chars and described < max_vision_pages:
+            described += 1
+            page_pdf = _single_page_pdf(reader, number - 1)
+            name = f"{filename} (page {number})"
+            description = describe(name, page_pdf, f"{sha}-p{number}")
+            body = (text.strip() + "\n\n" if text.strip() else "") + description
+            passages.extend(Passage(number, p.section, p.text) for p in _markdown_passages(body, size, overlap))
+            continue
+        passages.extend(Passage(number, "", piece) for piece in chunk_text(text, size, overlap))
+    return passages
+
+
 def extract_passages(filename: str, data: bytes, size: int = 1600, overlap: int = 240,
-                     describe: Describer | None = None) -> list[Passage]:
-    """Passages for one file. ``describe`` (optional) handles images and PDFs without text."""
+                     describe: Describer | None = None, min_chars: int = PDF_MIN_CHARS,
+                     max_vision_pages: int = PDF_MAX_VISION_PAGES) -> list[Passage]:
+    """Passages for one file. ``describe`` (optional) handles pictures, and PDF pages that
+    have no text layer."""
     suffix = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if suffix not in ALLOWED_EXTENSIONS:
         raise ValueError(f"Allowed types: {ALLOWED_TYPES_TEXT}")
@@ -130,18 +180,7 @@ def extract_passages(filename: str, data: bytes, size: int = 1600, overlap: int 
     if suffix == ".pptx":
         return _pptx_passages(data, size, overlap)
     if suffix == ".pdf":
-        from pypdf import PdfReader
-
-        reader = PdfReader(io.BytesIO(data))
-        passages = [
-            Passage(number, "", piece)
-            for number, page in enumerate(reader.pages, 1)
-            for piece in chunk_text(page.extract_text() or "", size, overlap)
-        ]
-        if not passages and describe is not None:
-            # A scanned page or an engineering drawing: let the vision model read it.
-            return list(_markdown_passages(describe(filename, data), size, overlap))
-        return passages
+        return _pdf_passages(filename, data, size, overlap, describe, min_chars, max_vision_pages)
     from docx import Document
 
     doc = Document(io.BytesIO(data))

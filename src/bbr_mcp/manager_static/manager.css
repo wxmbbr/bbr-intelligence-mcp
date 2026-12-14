@@ -61,3 +61,15 @@ tr:hover td{background:#0f2038}
 .kv{display:grid;grid-template-columns:140px 1fr;gap:4px 12px;margin-bottom:14px;font-size:13px}.kv dt{color:var(--muted)}.kv dd{margin:0;word-break:break-all}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#13263f;border:1px solid var(--blue);padding:10px 16px;border-radius:10px;z-index:20}
 .toast.bad{border-color:var(--red)}
+.source{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:10px;background:#0a1626}
+.source-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.source-head .path{flex-basis:100%;font-weight:600;word-break:break-all}
+.source .sub{display:flex;gap:8px;align-items:center;padding:4px 0}.source .sub .fname{min-width:130px}.source .sub input{flex:1}
+.add-source{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.add-source #src-path{flex:2;min-width:240px}.add-source #src-topics{flex:1;min-width:140px}
+.switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer}.switch input{display:none}
+.switch .track{width:34px;height:18px;border-radius:99px;background:#24344d;position:relative;transition:.2s}
+.switch .track:after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#cfe0f5;transition:.2s}
+.switch input:checked+.track{background:var(--blue)}.switch input:checked+.track:after{left:18px}
+.switch.disabled{opacity:.5;cursor:default}
+.vision-bar{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.s-imported{background:#26214a;color:#cbbcff}
+.warnline{color:#ffdca0;font-size:12.5px}

@@ -71,7 +71,23 @@ class S3BlobStore:
         self.client.delete_object(Bucket=self.bucket, Key=self.prefix + _check_key(key))
 
 
+class NoBlobStore:
+    """Keeps no copy: the files stay only in your own folders (the document manager's default).
+    A full rebuild then reads them from those folders again."""
+
+    def put(self, key: str, data: bytes) -> None:
+        return None
+
+    def get(self, key: str) -> bytes:
+        raise FileNotFoundError("Originals are not kept (BBR_BLOB_BACKEND=none); read the source folder")
+
+    def delete(self, key: str) -> None:
+        return None
+
+
 def make_blobstore(settings: Settings) -> BlobStore:
+    if settings.blob_backend == "none":
+        return NoBlobStore()
     if settings.blob_backend == "local":
         return LocalBlobStore(settings.data_dir / "originals")
     if settings.blob_backend == "s3":
