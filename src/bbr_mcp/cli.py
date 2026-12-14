@@ -1,4 +1,4 @@
-"""Command line: ``bbr-mcp serve | manager | import-openai | create-key | list-keys | revoke-key | ingest | reindex | sync``."""
+"""Command line: ``bbr-mcp serve | manager | import-openai | publish | create-key | list-keys | revoke-key | ingest | reindex | sync``."""
 
 from __future__ import annotations
 
@@ -86,6 +86,49 @@ def cmd_sync(args) -> None:
     print(json.dumps(stats))
 
 
+def cmd_publish(args) -> None:
+    import dataclasses
+
+    from .blobstore import S3BlobStore
+    from .config import Settings
+    from .index import make_index
+    from .index.postgres import PostgresIndex
+    from .publish import SourceFiles, publish
+
+    settings = Settings.from_env()
+    url = args.to or os.environ.get("BBR_PUBLISH_DATABASE_URL", "")
+    if not url:
+        sys.exit("Name the shared index: --to postgresql://... or BBR_PUBLISH_DATABASE_URL in .env")
+    local = dataclasses.replace(settings, index_backend="sqlite",
+                                data_dir=Path(args.data_dir) if args.data_dir else settings.data_dir)
+    if not (local.data_dir / "index.sqlite3").exists():
+        sys.exit(f"No local index at {local.data_dir / 'index.sqlite3'} (index documents in the manager first)")
+    source = make_index(local)
+    target = PostgresIndex(url, settings.embedding_dim)
+    originals = files = None
+    if args.originals:
+        env = os.environ.get
+        store = dataclasses.replace(
+            settings, s3_bucket=env("BBR_PUBLISH_S3_BUCKET", settings.s3_bucket),
+            s3_endpoint_url=env("BBR_PUBLISH_S3_ENDPOINT_URL", settings.s3_endpoint_url),
+            s3_region=env("BBR_PUBLISH_S3_REGION", settings.s3_region or "us-east-1"),
+            s3_prefix=env("BBR_PUBLISH_S3_PREFIX", settings.s3_prefix),
+            s3_access_key=env("BBR_PUBLISH_S3_ACCESS_KEY_ID", settings.s3_access_key),
+            s3_secret_key=env("BBR_PUBLISH_S3_SECRET_ACCESS_KEY", settings.s3_secret_key))
+        originals, files = S3BlobStore(store), SourceFiles(local.data_dir)
+    try:
+        stats = publish(source, target, originals=originals, files=files, prune=args.prune,
+                        dry_run=args.dry_run, region=args.region or os.environ.get("BBR_PUBLISH_REGION") or None,
+                        progress=print)
+    finally:
+        source.close()
+        target.close()
+    print(json.dumps(stats, indent=2))
+    if stats["only_in_target"]:
+        print(f"{stats['only_in_target']} document(s) are in the shared index but no longer on this "
+              "computer; add --prune to remove them.")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="bbr-mcp", description="BBR Intelligence MCP server")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -143,6 +186,16 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--prune", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_sync)
+
+    p = sub.add_parser("publish", help="copy the manager's local index (passages + vectors) to a Postgres index")
+    p.add_argument("--to", help="postgresql://... (default: BBR_PUBLISH_DATABASE_URL)")
+    p.add_argument("--data-dir", help="local index folder (default: BBR_DATA_DIR)")
+    p.add_argument("--originals", action="store_true",
+                   help="also upload the original files to S3/MinIO (BBR_PUBLISH_S3_* settings)")
+    p.add_argument("--prune", action="store_true", help="remove documents that are no longer on this computer")
+    p.add_argument("--dry-run", action="store_true", help="only show what would change")
+    p.add_argument("--region", help="data region to record on the published documents (default: as indexed)")
+    p.set_defaults(func=cmd_publish)
 
     args = parser.parse_args(argv)
     args.func(args)

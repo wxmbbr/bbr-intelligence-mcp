@@ -241,6 +241,28 @@ bbr-mcp import-openai vs_abc123 --topics cmi,cmx
 Imported files appear as `openai-import/<store>/<file>.md` with status *Imported*. Page
 numbers and headings are lost, so where you still have the original file, index that instead.
 
+## Publish: from the manager on your Mac to the shared index
+
+The manager is the authoring tool: it embeds into `BBR_DATA_DIR/index.sqlite3` on your
+Mac. `bbr-mcp publish` copies those documents, passages and **vectors as they are** into
+the Postgres + pgvector index that the server serves, so publishing costs no embedding
+calls. Only new and changed documents are copied; a tag or document-number change updates
+only the document row; a changed document switches to its new passages in one step.
+
+```bash
+export BBR_PUBLISH_DATABASE_URL=postgresql://bbr:<password>@127.0.0.1:5432/bbr
+bbr-mcp publish --dry-run          # show what would change
+bbr-mcp publish                    # copy new and changed documents
+bbr-mcp publish --originals        # also upload the original files (BBR_PUBLISH_S3_*)
+bbr-mcp publish --prune            # also remove documents no longer on this Mac
+bbr-mcp publish --region ch        # record another data region (a Swiss server serves only "ch")
+```
+
+The server must use the same embedding model and size as the manager
+(`BBR_EMBEDDING_MODEL`, `BBR_EMBEDDING_DIM`); documents with other vector sizes are skipped
+and reported. The platform package (one `docker-compose.yml` for Postgres, file storage, this
+server and the portal) runs it from a double-click *Publish to BBR Platform* file.
+
 ## Production layout (when you are ready, nothing is deployed yet)
 
 * **Index**: managed Postgres 15+ with pgvector (`BBR_INDEX_BACKEND=postgres`,
