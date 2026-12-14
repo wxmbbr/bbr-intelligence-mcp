@@ -54,7 +54,7 @@ OpenAI-compatible provider via `OPENAI_BASE_URL`), then run `bbr-mcp reindex`.
 
 Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses), header
 `Authorization: Bearer bbr_...`. The same functions are available as a JSON API for scripts:
-`GET /api/search?q=&topic=&limit=`, `GET /api/topics`, `GET/POST/DELETE /api/documents`,
+`GET /api/search?q=&topic=&limit=`, `GET /api/topics`, `GET/POST/DELETE /api/documents`, `GET /api/documents/original?doc_id=` (the stored original, for the portal's in-chat preview; 404 when the caller may not read it or originals are not kept),
 `GET /api/whoami`. `GET /health` is open.
 
 ## Access model

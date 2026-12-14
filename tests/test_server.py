@@ -102,3 +102,20 @@ def test_sync_folder_uploads_changes_and_prunes(client, keys, tmp_path):
     left = {d["path"] for d in client.get("/api/documents", headers=auth(keys["acme_editor"])).json()
             if d["company"] == "acme"}
     assert left == {"cmi/b.md", "notes.txt"}
+
+
+def test_original_file_for_preview_respects_access(client, keys):
+    files = {"file": ("grout.md", b"# Grout\nCMI ducts are grouted after stressing.", "text/markdown")}
+    doc = client.post("/api/documents", headers=auth(keys["acme_editor"]),
+                      data={"path": "cmi/grout.md", "topics": "cmi"}, files=files).json()["document"]
+    r = client.get("/api/documents/original", params={"doc_id": doc["doc_id"]}, headers=auth(keys["acme_reader"]))
+    assert r.status_code == 200 and r.content.startswith(b"# Grout")
+    assert 'filename="grout.md"' in r.headers["content-disposition"]
+    assert r.headers["content-type"].startswith("text/markdown")
+    # another company's key cannot fetch it, and cannot tell that it exists
+    other = next(k for name, k in keys.items() if not name.startswith("acme") and "admin" not in name)
+    r = client.get("/api/documents/original", params={"doc_id": doc["doc_id"]}, headers=auth(other))
+    assert r.status_code == 404
+    assert client.get("/api/documents/original", params={"doc_id": "nope"},
+                      headers=auth(keys["acme_reader"])).status_code == 404
+    assert client.get("/api/documents/original", params={"doc_id": doc["doc_id"]}).status_code == 401
