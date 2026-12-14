@@ -6,6 +6,8 @@ Every /mcp and /api call needs ``Authorization: Bearer bbr_...``. /health is ope
 from __future__ import annotations
 
 import functools
+import mimetypes
+import re
 import logging
 from typing import Any
 
@@ -13,7 +15,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from . import __version__
 from .auth import AuthError, Principal, authenticate
@@ -124,6 +126,16 @@ def create_app(service: KnowledgeService):
         q = request.query_params
         limit = int(q.get("limit") or 5) if (q.get("limit") or "5").isdigit() else 5
         return JSONResponse(service.search(principal(request), q.get("q", ""), q.get("topic"), limit))
+
+    @mcp.custom_route("/api/documents/original", methods=["GET"])
+    @guarded
+    async def original(request: Request):
+        name, data = service.original(principal(request), request.query_params.get("doc_id", ""))
+        kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        safe = re.sub(r'[^A-Za-z0-9._ -]', "_", name)[:150] or "document"
+        return Response(data, media_type=kind, headers={
+            "Content-Disposition": f'inline; filename="{safe}"', "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=300"})
 
     @mcp.custom_route("/api/documents", methods=["GET", "POST", "DELETE"])
     @guarded

@@ -284,6 +284,23 @@ class KnowledgeService:
             })
         return results
 
+    def original(self, principal: Principal, doc_id: str) -> tuple[str, bytes]:
+        """The original file of a document this caller may read: (file name, bytes).
+
+        Used by the portal's in-chat preview to open a cited source at the right page.
+        Raises AuthError 404 for unknown documents and for documents outside the caller's
+        companies or topics, so the answer never reveals that a document exists.
+        """
+        doc_id = str(doc_id or "").strip()
+        doc = next((d for d in self.visible_documents(principal) if d["doc_id"] == doc_id), None)
+        if doc is None or not doc.get("blob_key"):
+            raise AuthError("Document not found", 404)
+        try:
+            data = self.blobs.get(doc["blob_key"])
+        except Exception as exc:  # missing locally, NoSuchKey on S3, or originals not kept
+            raise AuthError("The original file is not stored on this server", 404) from exc
+        return doc["path"].rsplit("/", 1)[-1], data
+
     def list_topics(self, principal: Principal) -> list[dict[str, Any]]:
         counts = Counter(t for d in self.visible_documents(principal) for t in d["topics"])
         return [{"topic": t, "documents": n} for t, n in sorted(counts.items())]
