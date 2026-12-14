@@ -17,12 +17,14 @@
 <div id="alerts"></div>
 
 <main>
+  <section class="panel models" id="models"></section>
   <section class="panel vision-bar" id="vision"></section>
 
   <section class="panel summary">
     <div class="chips" id="counts"></div>
     <div class="actions">
-      <button id="btn-index" class="primary">Index new and changed</button>
+      <span class="muted small">Index everything new, or tick files below and use <b>Index selected</b>.</span>
+      <button id="btn-index" class="primary">Index all new and changed</button>
       <button id="btn-refresh">Refresh</button>
     </div>
   </section>
@@ -62,12 +64,13 @@
       <p class="muted small">Folders anywhere on this computer. Files are read where they are; nothing is copied. Choose per folder: <b>subfolders</b> (each subfolder is a topic) or <b>fixed tags</b> (every file gets the same tags).</p>
       <div id="sources"></div>
       <form id="add-source" class="add-source">
-        <input id="src-path" placeholder="/Users/you/Documents/CMI drawings" aria-label="Folder path" required>
         <select id="src-mode" aria-label="How to tag"><option value="subfolders">Subfolders are topics</option><option value="fixed">Same tags for all files</option></select>
         <input id="src-topics" placeholder="tags, e.g. cmi, cmx" aria-label="Tags">
-        <button class="primary">Add folder</button>
+        <button class="primary" type="submit">Add folder…</button>
+        <button id="btn-add-files" type="button">Add files…</button>
+        <input id="src-path" placeholder="or paste a folder path: /Users/you/Documents/CMI drawings" aria-label="Folder path">
       </form>
-      <p class="muted small">Tip: in Finder, select the folder and press ⌥⌘C to copy its path.</p>
+      <p class="muted small"><b>Add folder…</b> and <b>Add files…</b> open the Finder dialog. Adding only lists the files; nothing is embedded until you index all of them or the ones you tick.</p>
     </section>
     <section class="panel">
       <h2>Try a search</h2>
@@ -80,6 +83,16 @@
       <ol id="hits" class="hits"></ol>
     </section>
   </div>
+
+<section class="panel compare-panel" id="compare-panel">
+  <h2>Compare online and local models</h2>
+  <p class="muted small">Index the same files in both collections, then ask a few real questions (one per line). Each model's top 3 passages are shown side by side; you judge which answers better.</p>
+  <form id="compare-form" class="compare-form">
+    <textarea id="compare-q" rows="4" placeholder="What is the minimum edge distance for CMI-BT 0.6-15?&#10;How are the wedges seated?&#10;Which saddle is used for stay cables?"></textarea>
+    <button class="primary">Compare</button>
+  </form>
+  <div id="compare-out"></div>
+</section>
 </main>
 
 <aside id="drawer" class="drawer hidden" aria-live="polite">

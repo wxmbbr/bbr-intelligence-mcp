@@ -46,6 +46,13 @@ class Settings:
     vision_min_figure_px: int = 150
     openai_api_key: str = ""
     openai_base_url: str = ""
+    # Who describes pictures: "openai" (online) or "ollama" (a vision model on this computer).
+    vision_provider: str = "openai"
+    # Local models through Ollama (https://ollama.com), for the "local" collection and pictures.
+    ollama_url: str = "http://127.0.0.1:11434"
+    ollama_embedding_model: str = "qwen3-embedding:8b"
+    ollama_embedding_dim: int = 1536
+    ollama_vision_model: str = "qwen3-vl:8b"
     # Where this deployment keeps data ("eu", "ch", "cn", ...). Recorded on every
     # document and returned with every result so callers know where data lives.
     data_region: str = "eu"
@@ -88,6 +95,14 @@ class Settings:
         s.embedding_dim = int(_env("BBR_EMBEDDING_DIM", default_dim))
         s.openai_api_key = _env("OPENAI_API_KEY")
         s.openai_base_url = _env("OPENAI_BASE_URL")
+        s.vision_provider = _env("BBR_VISION_PROVIDER", "openai").lower()
+        s.ollama_url = _env("BBR_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+        s.ollama_embedding_model = _env("BBR_OLLAMA_EMBEDDING_MODEL", "qwen3-embedding:8b")
+        s.ollama_embedding_dim = int(_env("BBR_OLLAMA_EMBEDDING_DIM", "1536"))
+        s.ollama_vision_model = _env("BBR_OLLAMA_VISION_MODEL", "qwen3-vl:8b")
+        if s.embedding_provider == "ollama":
+            s.embedding_model = s.ollama_embedding_model
+            s.embedding_dim = s.ollama_embedding_dim
         s.data_region = _env("BBR_DATA_REGION", "eu").lower()
         s.public_hosts = _csv(_env("BBR_PUBLIC_HOSTS"))
         if _env("RENDER_EXTERNAL_HOSTNAME"):

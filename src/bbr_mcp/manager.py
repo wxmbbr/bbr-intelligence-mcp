@@ -18,6 +18,11 @@
   (on by default with an OpenAI key; switch on the page).
 * It writes to the same index the MCP server (``bbr-mcp serve``) searches, through
   ``KnowledgeService`` -- the only place embedding happens.
+* **Online or local models.** The main collection uses the configured embedding model
+  (OpenAI). A second collection, ``BBR_DATA_DIR/local``, uses a local Ollama model
+  (qwen3-embedding); vectors of different models never mix, so each has its own index
+  and the page switches between them and compares their answers side by side.
+  Pictures are described online (OpenAI) or locally (Ollama qwen3-vl), chosen apart.
 * Settings live in ``BBR_DATA_DIR/sources.json``; a SQLite manifest
   (``BBR_DATA_DIR/manager.sqlite3``) remembers file hashes, per-file tags and errors.
 
@@ -27,9 +32,11 @@ computer. Removing a file here removes it from the index, never from your folder
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -43,7 +50,8 @@ from .extract import ALLOWED_EXTENSIONS, is_image
 from .ranking import parse_topics
 from .service import KnowledgeService, normalize_path
 from .sync import TOPIC_FILE, sha256_file
-from .vision import estimate_cost
+from .embeddings import ollama_status
+from .vision import estimate_cost, make_describer
 
 STATIC = Path(__file__).parent / "manager_static"
 IMPORT_PREFIX = "openai-import"
@@ -96,7 +104,7 @@ class Manifest:
 
 class Manager:
     def __init__(self, service: KnowledgeService, folders: list[str | Path] | str | Path | None = None,
-                 company: str | None = None, user: str | None = None):
+                 company: str | None = None, user: str | None = None, local_factory=None):
         self.service = service
         self.company = company or service.settings.shared_company
         self.admin = Principal("manager", user or os.environ.get("USER", "manager"), ANY_COMPANY, "admin", None)
@@ -106,14 +114,30 @@ class Manager:
         self.config_file = self.data_dir / "sources.json"
         self.config_lock = threading.RLock()
         self.config = self._load_config()
+        self.job: dict[str, Any] | None = None
+        # Collections: "online" is the configured model; "local" (optional) a local Ollama model
+        # in BBR_DATA_DIR/local. local_factory(describer) builds its KnowledgeService on first use.
+        self.local_factory = local_factory
+        self.collections: dict[str, dict[str, Any]] = {"online": {"service": service, "manifest": self.manifest}}
+        self.collection = "online"
+        self.describers: dict[str, Any] = {}
+        if service.describer is not None:
+            self.describers[self._vision_provider()] = service.describer
+        wanted = self.config.get("vision_provider")
+        if wanted and wanted != self._vision_provider():
+            try:
+                self._use_describer(wanted)
+            except Exception:  # e.g. online chosen but the key was removed: keep what works
+                pass
         if service.describer is not None and "vision" in self.config:
             service.describer.enabled = bool(self.config["vision"])
+        if self.config.get("collection") == "local" and local_factory is not None:
+            self._activate("local")
         if isinstance(folders, (str, Path)):
             folders = [folders]
         for folder in folders or []:
             if not any(Path(s["path"]) == Path(folder).expanduser().resolve() for s in self.config["sources"]):
                 self.add_source(str(folder))
-        self.job: dict[str, Any] | None = None
         self.job_lock = threading.Lock()
         self._cancel = threading.Event()
 
@@ -173,6 +197,37 @@ class Manager:
             self._save_config()
             return dict(source)
 
+    def add_files(self, paths: list[str], mode: str = "subfolders", topics: Any = None) -> dict[str, Any]:
+        """Add single files (read in place). Files of one folder share a source that lists
+        only them; a folder that is already a whole source needs nothing."""
+        files = [Path(str(p).strip()).expanduser().resolve() for p in paths if str(p).strip()]
+        if not files:
+            raise ValueError("Choose one or more files")
+        for file in files:
+            if not file.is_file():
+                raise ValueError(f"File not found: {file}")
+            if file.suffix.lower() not in ALLOWED_EXTENSIONS:
+                raise ValueError(f"Not a supported file type: {file.name}")
+        added = 0
+        by_folder: dict[Path, list[str]] = {}
+        for file in files:
+            by_folder.setdefault(file.parent, []).append(file.name)
+        with self.config_lock:
+            for folder, names in by_folder.items():
+                source = next((s for s in self.config["sources"] if Path(s["path"]) == folder), None)
+                if source is None:
+                    source = self.add_source(str(folder), None, mode, topics)
+                    source = self._source(source["id"])
+                    source["only"] = []
+                elif "only" not in source:
+                    continue  # the whole folder is already a source
+                for name in names:
+                    if name not in source["only"]:
+                        source["only"].append(name)
+                        added += 1
+            self._save_config()
+        return {"added": added}
+
     def update_source(self, source_id: str, mode: str | None = None, topics: Any = None) -> None:
         with self.config_lock:
             source = self._source(source_id)
@@ -211,11 +266,111 @@ class Manager:
 
     def set_vision(self, on: bool) -> None:
         if self.service.describer is None:
-            raise ValueError("Picture description needs OPENAI_API_KEY (and BBR_VISION not 'off')")
+            raise ValueError("Picture description needs OPENAI_API_KEY, or choose the local model")
         with self.config_lock:
             self.config["vision"] = bool(on)
             self._save_config()
         self.service.describer.enabled = bool(on)
+
+    # ------------------------------------------------------------------ models
+    def _vision_provider(self) -> str | None:
+        d = self.service.describer
+        return None if d is None else ("ollama" if type(d).__name__ == "OllamaDescriber" else "openai")
+
+    def _use_describer(self, provider: str) -> None:
+        if provider not in ("openai", "ollama"):
+            raise ValueError("Choose openai or ollama")
+        describer = self.describers.get(provider)
+        if describer is None:
+            describer = make_describer(self.service.settings, provider)
+            if describer is None:
+                raise ValueError("Online picture description needs OPENAI_API_KEY in .env (then restart)")
+            self.describers[provider] = describer
+        describer.enabled = bool(self.config.get("vision", True))
+        for entry in self.collections.values():
+            entry["service"].describer = describer
+
+    def set_vision_provider(self, provider: str) -> None:
+        self._idle()
+        self._use_describer(provider)
+        with self.config_lock:
+            self.config["vision_provider"] = provider
+            self._save_config()
+
+    def _idle(self) -> None:
+        if self.job and self.job["state"] == "running":
+            raise ValueError("Wait until the running job has finished (or stop it) before switching models")
+
+    def _build_local(self) -> dict[str, Any]:
+        if "local" not in self.collections:
+            if self.local_factory is None:
+                raise ValueError("The local collection is not available here")
+            local_dir = self.data_dir / "local"
+            local_dir.mkdir(parents=True, exist_ok=True)
+            manifest_file = local_dir / "manager.sqlite3"
+            if not manifest_file.exists() and (self.data_dir / "manager.sqlite3").exists():
+                # start from the main manifest: keeps per-file tags and hashes, not index results
+                shutil.copyfile(self.data_dir / "manager.sqlite3", manifest_file)
+                with sqlite3.connect(manifest_file) as db:
+                    db.execute("UPDATE files SET error=NULL, error_sha=NULL, chunks=NULL, model=NULL, "
+                               "tokens=NULL, indexed_at=NULL")
+            service = self.local_factory(self.collections["online"]["service"].describer)
+            self.collections["local"] = {"service": service, "manifest": Manifest(manifest_file)}
+        return self.collections["local"]
+
+    def _activate(self, name: str) -> None:
+        entry = self._build_local() if name == "local" else self.collections["online"]
+        self.service, self.manifest, self.collection = entry["service"], entry["manifest"], name
+        self.job = None  # the last job's report belongs to the other collection
+
+    def set_collection(self, name: str) -> None:
+        if name not in ("online", "local"):
+            raise ValueError("Choose online or local")
+        self._idle()
+        self._activate(name)
+        with self.config_lock:
+            self.config["collection"] = name
+            self._save_config()
+
+    def collections_info(self) -> list[dict[str, Any]]:
+        out = []
+        online = self.collections["online"]["service"]
+        out.append({"id": "online", "model": online.embedder.name,
+                    "documents": len(online.index.list_documents()), "active": self.collection == "online"})
+        if self.local_factory is not None:
+            local = self.collections.get("local")
+            settings = online.settings
+            out.append({"id": "local",
+                        "model": local["service"].embedder.name if local else
+                        f"ollama:{settings.ollama_embedding_model}:{settings.ollama_embedding_dim}",
+                        "documents": len(local["service"].index.list_documents()) if local else 0,
+                        "active": self.collection == "local"})
+        return out
+
+    def compare(self, questions: list[str], topic: str | None = None, limit: int = 3) -> list[dict[str, Any]]:
+        """The same questions against both collections, side by side."""
+        questions = [q.strip() for q in questions if q and q.strip()][:10]
+        if not questions:
+            raise ValueError("Write one or more questions, one per line")
+        both = {"online": self.collections["online"]["service"], "local": self._build_local()["service"]}
+        for name, service in both.items():
+            if not service.index.list_documents():
+                raise ValueError(f"The {name} collection is empty: index some files there first")
+        rows = []
+        for question in questions:
+            row: dict[str, Any] = {"question": question}
+            for name, service in both.items():
+                try:
+                    hits = service.search(self.admin, question, topic, limit)
+                    row[name] = [{"source": h["source"], "page": h["page"], "section": h["section"],
+                                  "score": h["score"], "text": h["text"][:300]} for h in hits]
+                except Exception as exc:
+                    row[name] = {"error": str(exc)[:300]}
+            if isinstance(row["online"], list) and isinstance(row["local"], list):
+                key = lambda h: (h["source"], h["page"])  # noqa: E731
+                row["same_sources"] = len({key(h) for h in row["online"]} & {key(h) for h in row["local"]})
+            rows.append(row)
+        return rows
 
     # ------------------------------------------------------------------ scan
     @staticmethod
@@ -242,7 +397,9 @@ class Manager:
             root = Path(source["path"])
             if not root.is_dir():
                 continue
-            for file in sorted(root.rglob("*")):
+            only = source.get("only")
+            candidates = [root / name for name in only] if only is not None else sorted(root.rglob("*"))
+            for file in candidates:
                 if not file.is_file() or file.suffix.lower() not in ALLOWED_EXTENSIONS:
                     continue
                 rel = file.relative_to(root)
@@ -329,12 +486,13 @@ class Manager:
         embedder = self.service.embedder
         settings = self.service.settings
         describer = self.service.describer
+        vision_label = getattr(describer, "label", settings.vision_model) if describer is not None else None
         pending_pictures = sum(1 for r in rows if r["kind"] == "image" and r["status"] in ("new", "changed", "needs-vision"))
         sources = []
         for source in self.sources():
             root = Path(source["path"])
             subfolders = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")) \
-                if root.is_dir() and source["mode"] == "subfolders" else []
+                if root.is_dir() and source["mode"] == "subfolders" and "only" not in source else []
             sources.append({**source, "exists": root.is_dir(),
                             "files": sum(1 for r in rows if r["source"] == source["id"]),
                             "subfolders": [{"name": f, "topics": self.folder_default_topics(source, f),
@@ -348,13 +506,20 @@ class Manager:
             "dim": embedder.dim,
             "price_per_million": self.price(),
             "offline_model": embedder.name.startswith("local-hash"),
+            "collection": self.collection,
+            "collections": self.collections_info(),
+            "ollama": ollama_status(settings) if self.local_factory is not None else None,
+            "ollama_models": {"embedding": settings.ollama_embedding_model, "vision": settings.ollama_vision_model},
             "vision": {
                 "available": describer is not None,
                 "on": self.service.vision_on,
-                "model": settings.vision_model if describer is not None else None,
+                "provider": self._vision_provider(),
+                "online_available": bool(settings.openai_api_key) and settings.vision != "off",
+                "online_model": settings.vision_model,
+                "model": vision_label,
                 "pending_pictures": pending_pictures,
-                "pending_cost_usd": estimate_cost(settings.vision_model, pending_pictures),
-                "per_item_usd": estimate_cost(settings.vision_model, 1),
+                "pending_cost_usd": estimate_cost(vision_label or settings.vision_model, pending_pictures),
+                "per_item_usd": estimate_cost(vision_label or settings.vision_model, 1),
                 "pdf_min_chars": settings.vision_pdf_min_chars,
                 "figures": settings.vision_figures,
                 "spent_usd": describer.cost_so_far() if hasattr(describer, "cost_so_far") else None,
@@ -384,7 +549,7 @@ class Manager:
 
     def price(self) -> float | None:
         name = self.service.embedder.name
-        return PRICES.get(name.split(":")[1]) if name.startswith("openai:") else 0.0
+        return PRICES.get(name.split(":")[1]) if name.startswith("openai:") else 0.0  # local: free
 
     def preview(self, path: str, describe: bool = False) -> dict[str, Any]:
         info, data = self._file_for(path)
@@ -392,8 +557,9 @@ class Manager:
         price = self.price()
         result["topics"] = info["topics"]
         result["cost_usd"] = round(result["tokens"] / 1e6 * price, 5) if price is not None else None
+        describer = self.service.describer
         result["vision_cost_usd"] = estimate_cost(
-            self.service.settings.vision_model, len(result["vision_needed"]) + len(result.get("figures_needed", [])))
+            getattr(describer, "label", self.service.settings.vision_model), len(result["vision_needed"]) + len(result.get("figures_needed", [])))
         return result
 
     def remove(self, paths: list[str]) -> int:
@@ -510,6 +676,38 @@ class Manager:
         return self.job_status()
 
 
+# ---------------------------------------------------------------------- native pickers
+PICK_SCRIPTS = {
+    "folder": 'activate\nPOSIX path of (choose folder with prompt "Choose a folder of documents for the BBR Document Manager")',
+    "files": 'activate\nset picked to choose file with prompt "Choose documents for the BBR Document Manager" '
+             'with multiple selections allowed\nset out to ""\nrepeat with f in picked\n'
+             'set out to out & POSIX path of f & linefeed\nend repeat\nreturn out',
+}
+
+
+def pick_paths(kind: str, runner=None) -> dict[str, Any]:
+    """Open the macOS Finder dialog on this computer (the browser cannot see real paths)."""
+    import subprocess
+    import sys
+
+    if kind not in PICK_SCRIPTS:
+        raise ValueError("kind must be folder or files")
+    if runner is None:
+        if sys.platform != "darwin":
+            raise ValueError("The Finder dialog works on a Mac only: paste the path instead")
+        runner = lambda script: subprocess.run(["osascript", "-e", script], capture_output=True,  # noqa: E731
+                                               text=True, timeout=600)
+    result = runner(PICK_SCRIPTS[kind])
+    if result.returncode != 0:
+        if "-128" in (result.stderr or ""):
+            return {"cancelled": True, "paths": []}
+        raise ValueError(f"The Finder dialog failed: {(result.stderr or '').strip()[:200]}")
+    paths = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if kind == "folder":
+        paths = [p.rstrip("/") or "/" for p in paths[:1]]
+    return {"cancelled": False, "paths": paths}
+
+
 # ---------------------------------------------------------------------- web app
 def create_manager_app(manager: Manager):
     from starlette.applications import Starlette
@@ -574,6 +772,17 @@ def create_manager_app(manager: Manager):
         return JSONResponse(await run_in_threadpool(manager.preview, q.get("path", ""), q.get("describe") == "1"))
 
     @guarded
+    async def pick(request: Request):
+        data = await body(request)
+        return JSONResponse(await run_in_threadpool(pick_paths, str(data.get("kind") or "folder")))
+
+    @guarded
+    async def compare(request: Request):
+        data = await body(request)
+        questions = str(data.get("questions") or "").splitlines()
+        return JSONResponse(await run_in_threadpool(manager.compare, questions, data.get("topic") or None))
+
+    @guarded
     async def search(request: Request):
         q = request.query_params
         hits = await run_in_threadpool(manager.service.search, manager.admin, q.get("q", ""),
@@ -589,8 +798,18 @@ def create_manager_app(manager: Manager):
             raise ValueError("Name a subfolder or a file")
         return {"ok": True}
 
+    def set_models(data):
+        if data.get("collection"):
+            manager.set_collection(str(data["collection"]))
+        if data.get("vision_provider"):
+            manager.set_vision_provider(str(data["vision_provider"]))
+        return {"ok": True}
+
     def source_action(data):
         action = data.get("action")
+        if action == "add-files":
+            return manager.add_files(list(data.get("paths") or []), data.get("mode") or "subfolders",
+                                     data.get("topics"))
         if action == "add":
             return manager.add_source(str(data.get("path") or ""), data.get("prefix") or None,
                                       data.get("mode") or "subfolders", data.get("topics"))
@@ -618,6 +837,9 @@ def create_manager_app(manager: Manager):
         Route("/api/sources", post(source_action), methods=["POST"]),
         Route("/api/vision", post(lambda d: manager.set_vision(bool(d.get("on"))) or {"ok": True}),
               methods=["POST"]),
+        Route("/api/models", post(set_models), methods=["POST"]),
+        Route("/api/compare", compare, methods=["POST"]),
+        Route("/api/pick", pick, methods=["POST"]),
         Mount("/static", StaticFiles(directory=STATIC)),
     ]
     middleware = [Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])]
@@ -637,7 +859,22 @@ def run_manager(folders: list[str], host: str = "127.0.0.1", port: int = 8100, c
         settings.blob_backend = "none"  # your folders are the master copy: keep no second copy
     # Files are read locally, not uploaded: allow large files (they are processed in parts).
     settings.max_upload_mb = int(os.environ.get("BBR_MAX_FILE_MB", "500"))
-    manager = Manager(build_service(settings), folders, company)
+    main = build_service(settings)
+    local_factory = None
+    if settings.embedding_provider != "ollama":
+        def local_factory(describer):
+            from .embeddings import OllamaEmbedder
+            from .index import make_index
+            from .service import KnowledgeService
+
+            local = dataclasses.replace(settings, data_dir=Path(settings.data_dir) / "local",
+                                        embedding_provider="ollama",
+                                        embedding_model=settings.ollama_embedding_model,
+                                        embedding_dim=settings.ollama_embedding_dim)
+            local.pdf_converter_error = getattr(settings, "pdf_converter_error", "")
+            return KnowledgeService(local, make_index(local), main.blobs, OllamaEmbedder(local),
+                                    describer, main.pdf_converter)
+    manager = Manager(main, folders, company, local_factory=local_factory)
     vision = manager.service.settings.vision_model if manager.service.vision_on else "off"
     print(f"BBR document manager\n  sources: {', '.join(s['path'] for s in manager.sources()) or 'none yet'}\n"
           f"  model {manager.service.embedder.name}, pictures: {vision}, "

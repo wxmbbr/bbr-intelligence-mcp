@@ -75,4 +75,13 @@ tr:hover td{background:#0f2038}
 .vision-bar{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .s-imported{background:#26214a;color:#cbbcff}
 .warnline{color:#ffdca0;font-size:12.5px}
+.models{display:grid;grid-template-columns:150px 1fr;gap:10px 16px;align-items:center}
+.models h3{margin:0;font-size:13.5px}.seg{display:flex;gap:6px;flex-wrap:wrap}
+.seg button{text-align:left;line-height:1.25}.seg button.on:disabled{opacity:1}.seg button.on{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan) inset;background:#0d2f5c}
+.seg button small{display:block;color:var(--muted);font-size:11.5px}
+.models .note{grid-column:1/-1;font-size:12.5px;color:var(--muted);margin:0}
+.compare-panel{margin-top:16px}.compare-form{display:flex;gap:8px;align-items:flex-start}.compare-form textarea{flex:1;resize:vertical}
+.cmp{width:100%;border-collapse:collapse;margin-top:12px}.cmp td,.cmp th{vertical-align:top;padding:8px;border-bottom:1px solid #142742;font-size:13px}
+.cmp ol{margin:0;padding-left:18px}.cmp li{margin-bottom:6px}.cmp .src{color:var(--cyan);font-size:12px}.cmp .txt{color:#c9d6e6;font-size:12.5px;max-height:4.5em;overflow:hidden}
+.add-source #src-path{flex-basis:100%}
 .s-duplicate{background:#262f3d;color:#b7c3d4}

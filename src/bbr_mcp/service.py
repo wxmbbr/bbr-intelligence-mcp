@@ -220,7 +220,10 @@ class KnowledgeService:
             return []
         doc_ids = list(docs)
         pool = max(30, limit * 6)
-        vector = self.embedder.embed([question])[0]
+        if hasattr(self.embedder, "embed_query"):
+            vector = self.embedder.embed_query(question)  # some models want a query instruction
+        else:
+            vector = self.embedder.embed([question])[0]
         vector_hits = self.index.vector_search(vector, doc_ids, pool)
         keyword_hits = self.index.keyword_search(question, doc_ids, pool)
         results = []

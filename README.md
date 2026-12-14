@@ -37,7 +37,7 @@ bbr-mcp create-key --user portal --company '*' --role service --label "BBR porta
 # add documents: the first folder level is the topic
 bbr-mcp ingest "$HOME/BBR Documents/cmi/CMI manual.pdf" --path "cmi/CMI manual.pdf" --topics cmi,cmx
 bbr-mcp serve                   # http://127.0.0.1:8000/mcp
-pytest -q                       # 48 tests (50 with a test Postgres, see below)
+pytest -q                       # 56 tests (58 with a test Postgres, see below)
 ```
 
 The `local` embedding provider works offline and is fine for trying things out. For real
@@ -135,6 +135,9 @@ Or by hand: `set -a; source .env; set +a; bbr-mcp manager "$HOME/BBR Documents"`
   numbers kept; the job line shows "part 2 of 6". Files up to `BBR_MAX_FILE_MB=500`.
 
 
+* **Add folder… / Add files…** open the Finder dialog (or paste a path). Adding only lists
+  the files; nothing is embedded until you click *Index all new and changed* or tick some
+  files and click *Index selected*. Single files are read in place like folders.
 * **Several source folders, read in place.** Add any folders on your computer (on the page,
   or as extra arguments). Nothing is copied: the manager reads the files where they are and
   keeps no second copy (`BBR_BLOB_BACKEND=none` unless you set another). Per folder you
@@ -172,9 +175,22 @@ interrupted run continues where it stopped without paying twice. Preview shows h
   and writes to the same `BBR_DATA_DIR`, so the portal finds what you index here.
 * **One model per collection.** The model name and size are stored with every document.
   If you change `BBR_EMBEDDING_MODEL` or `BBR_EMBEDDING_DIM`, indexing pauses and the page
-  offers one button to re-embed everything with the new model. Or start a second
-  collection by pointing `BBR_DATA_DIR` elsewhere (this is how a later Ollama/local backup
-  would run beside OpenAI).
+  offers one button to re-embed everything with the new model.
+* **Online or local models, chosen on the page.** *Text embeddings*: online (OpenAI
+  `text-embedding-3-large`) or on this Mac (Ollama `qwen3-embedding:8b`, cut to 1536
+  dimensions). Each has its own collection (the local one in `BBR_DATA_DIR/local`), because
+  vectors of different models can't be mixed; switch on the page and index in both.
+  *Pictures*: online (`gpt-6.2-sol`) or on this Mac (Ollama `qwen3-vl:8b`); local
+  descriptions are cached apart. **Compare** (bottom of the page) runs the same questions
+  against both collections and shows each one's top 3 passages side by side.
+  Local setup: install Ollama from ollama.com, then `ollama pull qwen3-embedding:8b` and
+  `ollama pull qwen3-vl:8b` (about 5 and 6 GB; 16 GB RAM or more recommended). Settings:
+  `BBR_OLLAMA_URL`, `BBR_OLLAMA_EMBEDDING_MODEL`, `BBR_OLLAMA_EMBEDDING_DIM`,
+  `BBR_OLLAMA_VISION_MODEL`, `BBR_VISION_PROVIDER=openai|ollama`. To serve the local
+  collection from the MCP server: `BBR_EMBEDDING_PROVIDER=ollama BBR_DATA_DIR=./data/local`.
+  Quality: qwen3-embedding:8b scores at the top of public multilingual retrieval benchmarks,
+  close to OpenAI; the local vision model is clearly weaker on small print and dense
+  drawings. Check with your own questions before relying on either.
 * **File types**: PDF, Word (.docx), PowerPoint (.pptx, one page per slide, speaker notes
   included), Markdown, text, and pictures.
 * It listens on 127.0.0.1 only, has no login, and refuses requests from other web sites.

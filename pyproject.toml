@@ -18,6 +18,7 @@ dependencies = [
     "pypdf>=5.0,<7",
     "python-docx>=1.1,<2",
     "pillow>=10",
+    "pypdfium2>=4.30",  # renders PDF pages for local vision models
 ]
 
 [project.optional-dependencies]

@@ -68,11 +68,12 @@ function renderHeader() {
     el("span", { class: "badge", title: `Large PDFs are processed in parts of ${state.split_pages} pages; page numbers are kept` },
       "PDFs ", el("b", { text: state.pdf_reader })),
   );
+  renderModels();
   renderVision();
   const alerts = [];
   if (state.offline_model) {
     alerts.push(el("div", { class: "alert info" },
-      "Offline test embeddings are active. For real search quality set BBR_EMBEDDING_PROVIDER=openai and OPENAI_API_KEY in .env, then restart."));
+      "Test embeddings are active (no real model). Choose the local model above, or set BBR_EMBEDDING_PROVIDER=openai and an uncommented OPENAI_API_KEY in .env, then restart the app."));
   }
   if (state.pdf_converter_error) {
     alerts.push(el("div", { class: "alert warn", text: `PDF converter not used: ${state.pdf_converter_error} PDFs are read with pypdf.` }));
@@ -87,6 +88,48 @@ function renderHeader() {
   $("alerts").replaceChildren(...alerts);
 }
 
+function choice(on, title, detail, onclick, disabled = false) {
+  return el("button", { class: on ? "on" : "", disabled: disabled || on, onclick }, title, el("small", { text: detail }));
+}
+
+async function setModels(body, message) {
+  try { await api("/api/models", body); toast(message); await refresh(); }
+  catch (e) { toast(e.message, true); }
+}
+
+function renderModels() {
+  const box = $("models");
+  const cols = state.collections || [];
+  const online = cols.find((c) => c.id === "online");
+  const local = cols.find((c) => c.id === "local");
+  const o = state.ollama;
+  const om = state.ollama_models;
+  const docs = (c) => `${c.documents} document(s)`;
+  const rows = [el("h3", { text: "Text embeddings" }), el("div", { class: "seg" },
+    choice(state.collection === "online", `Online: ${online.model}`, `${docs(online)} · best quality, costs a little`,
+      () => setModels({ collection: "online" }, "Using the online collection")),
+    local ? choice(state.collection === "local", `On this Mac: ${local.model}`, `${docs(local)} · free, private, slower`,
+      () => setModels({ collection: "local" }, "Using the local collection")) : null)];
+  const v = state.vision;
+  rows.push(el("h3", { text: "Pictures" }), el("div", { class: "seg" },
+    choice(v.provider === "openai", `Online: ${v.online_model}`, "best at drawings and small print · about $0.01 each",
+      () => setModels({ vision_provider: "openai" }, "Pictures: online model"), !v.online_available),
+    o ? choice(v.provider === "ollama", `On this Mac: ${om.vision}`, "free, private · slower, weaker on small print",
+      () => setModels({ vision_provider: "ollama" }, "Pictures: local model")) : null));
+  const notes = [];
+  if (o && (state.collection === "local" || v.provider === "ollama")) {
+    if (!o.running) notes.push(`Ollama is not running. Install it from ollama.com, open it, then run in Terminal: ollama pull ${om.embedding} and ollama pull ${om.vision}.`);
+    else {
+      if (state.collection === "local" && !o.embedding_model) notes.push(`Run in Terminal: ollama pull ${om.embedding}.`);
+      if (v.provider === "ollama" && !o.vision_model) notes.push(`Run in Terminal: ollama pull ${om.vision}.`);
+    }
+  }
+  notes.push("Each embedding model has its own collection, because vectors of different models can't be mixed. Index in both and use Compare (bottom of the page) to judge on your own questions.");
+  rows.push(el("p", { class: "note", text: notes.join(" ") }));
+  box.replaceChildren(...rows);
+  $("compare-panel").classList.toggle("hidden", !local);
+}
+
 function renderVision() {
   const v = state.vision;
   const input = el("input", { type: "checkbox", checked: v.on, disabled: !v.available, onchange: async (e) => {
@@ -97,9 +140,9 @@ function renderVision() {
     el("strong", { text: "Describe pictures and drawings" }));
   const info = [];
   if (!v.available) {
-    info.push("Needs an OpenAI API key (OPENAI_API_KEY in .env), then restart.");
+    info.push("Choose a picture model above: online needs an OpenAI key in .env, local needs Ollama.");
   } else if (v.on) {
-    info.push(`${v.model} describes photos, drawings, PDF pages without text` + (v.figures ? ", and figures inside Word, PowerPoint and PDF files (in place, with the nearby text as context)" : "") + "; the descriptions are embedded with the text.");
+    info.push(`${v.model}${v.provider === "ollama" ? " (on this Mac)" : ""} describes photos, drawings, PDF pages without text` + (v.figures ? ", and figures inside Word, PowerPoint and PDF files (in place, with the nearby text as context)" : "") + "; the descriptions are embedded with the text.");
     if (v.per_item_usd != null) info.push(`About ${money(v.per_item_usd, 3)} per picture.`);
   } else {
     info.push("Off: photos and drawings are skipped.");
@@ -125,7 +168,7 @@ function renderCounts() {
   }
   $("counts").replaceChildren(...chips);
   const pending = ["new", "changed", "retag", "old-model"].reduce((n, k) => n + (counts[k] || 0), 0);
-  $("btn-index").textContent = pending ? `Index new and changed (${pending})` : "Everything is indexed";
+  $("btn-index").textContent = pending ? `Index all new and changed (${pending})` : "Everything is indexed";
   $("btn-index").disabled = !pending || running() || state.model_mismatch;
 }
 
@@ -403,6 +446,33 @@ async function runSearch(event) {
   }
 }
 
+function hitList(hits) {
+  if (!Array.isArray(hits)) return el("p", { class: "err", text: hits?.error || "Failed" });
+  if (!hits.length) return el("p", { class: "muted", text: "No matches." });
+  return el("ol", {}, hits.map((h) => el("li", {},
+    el("div", { class: "src", text: [h.source, h.page && `p. ${h.page}`, h.section].filter(Boolean).join(" · ") }),
+    el("div", { class: "txt", text: h.text }))));
+}
+
+async function runCompare(event) {
+  event.preventDefault();
+  const questions = $("compare-q").value.trim();
+  if (!questions) return;
+  $("compare-out").replaceChildren(el("p", { class: "muted", text: "Searching both collections…" }));
+  try {
+    const rows = await api("/api/compare", { questions });
+    const local = (state.collections.find((c) => c.id === "local") || {}).model;
+    const online = state.collections.find((c) => c.id === "online").model;
+    $("compare-out").replaceChildren(el("table", { class: "cmp" },
+      el("thead", {}, el("tr", {}, el("th", { text: "Question" }), el("th", { text: `Online: ${online}` }),
+        el("th", { text: `On this Mac: ${local}` }), el("th", { text: "Same sources" }))),
+      el("tbody", {}, rows.map((r) => el("tr", {}, el("td", { text: r.question }), el("td", {}, hitList(r.online)),
+        el("td", {}, hitList(r.local)), el("td", { class: "r", text: r.same_sources == null ? "" : `${r.same_sources} of 3` }))))));
+  } catch (e) {
+    $("compare-out").replaceChildren(el("p", { class: "err", text: e.message }));
+  }
+}
+
 // ------------------------------------------------------------------ wiring
 document.addEventListener("DOMContentLoaded", () => {
   $("btn-refresh").onclick = refresh;
@@ -412,15 +482,41 @@ document.addEventListener("DOMContentLoaded", () => {
         !confirm(`This also describes ${v.pending_pictures} picture(s) with ${v.model} (about ${money(v.pending_cost_usd)}), plus any PDF pages without text. Continue?`)) return;
     indexPaths([]);
   };
+  const needTags = () => {
+    if ($("src-mode").value === "fixed" && !$("src-topics").value.trim()) {
+      toast("Type the tags for these files first (e.g. cmi, cmx)", true); $("src-topics").focus(); return true;
+    }
+    return false;
+  };
   $("add-source").onsubmit = async (e) => {
     e.preventDefault();
+    if (needTags()) return;
     try {
-      const src = await api("/api/sources", { action: "add", path: $("src-path").value, mode: $("src-mode").value, topics: $("src-topics").value });
+      let path = $("src-path").value.trim();
+      if (!path) {
+        toast("Choose a folder in the Finder window…");
+        const picked = await api("/api/pick", { kind: "folder" });
+        if (picked.cancelled || !picked.paths.length) return;
+        path = picked.paths[0];
+      }
+      const src = await api("/api/sources", { action: "add", path, mode: $("src-mode").value, topics: $("src-topics").value });
       $("src-path").value = ""; $("src-topics").value = "";
-      toast(`Added ${src.path}`);
+      toast(`Added ${src.path}. Index all, or tick files and use Index selected.`);
       await refresh();
     } catch (err) { toast(err.message, true); }
   };
+  $("btn-add-files").onclick = async () => {
+    if (needTags()) return;
+    try {
+      toast("Choose files in the Finder window (⌘-click for several)…");
+      const picked = await api("/api/pick", { kind: "files" });
+      if (picked.cancelled || !picked.paths.length) return;
+      const r = await api("/api/sources", { action: "add-files", paths: picked.paths, mode: $("src-mode").value, topics: $("src-topics").value });
+      toast(r.added ? `Added ${r.added} file(s). Index them when ready.` : "Those files are already listed.");
+      await refresh();
+    } catch (err) { toast(err.message, true); }
+  };
+  $("compare-form").onsubmit = runCompare;
   $("btn-cancel").onclick = () => api("/api/cancel", {}).catch((e) => toast(e.message, true));
   $("btn-sel-index").onclick = () => indexPaths([...selected].filter((p) => state.files.find((f) => f.path === p && f.status !== "missing")));
   $("btn-sel-reindex").onclick = () => indexPaths([...selected].filter((p) => state.files.find((f) => f.path === p && f.status !== "missing")), true);
