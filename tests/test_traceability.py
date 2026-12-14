@@ -242,3 +242,20 @@ def test_taxonomy_file_edits_apply_and_bad_edits_keep_last_list(tmp_path):
     os.utime(tmp_path / "bbr-taxonomy.json", (time.time() + 10, time.time() + 10))
     t.reload()
     assert "kappa" in t.tags and t.error
+
+
+def test_exclude_and_include_again(setup):
+    m, service, root = setup
+    (root / "cmi" / "draft.md").write_text("# Draft\nnot for the index")
+    path = "cmi/BBR-CMI-TD-001_Rev C.md"
+    r = m.exclude(["cmi/draft.md", path])
+    assert r == {"changed": 2, "removed": 1}
+    st = rows(m)
+    assert st["cmi/draft.md"]["status"] == "excluded" and st[path]["status"] == "excluded"
+    assert "cmi/draft.md" not in m.pending_paths() and not service.index.list_documents()
+    assert m.history(path)[0]["detail"] == "removed from the index too"
+    m.exclude([path], on=False)
+    assert rows(m)[path]["status"] == "new" and m.history(path)[0]["event"] == "included again"
+    client = TestClient(create_manager_app(m))
+    assert client.post("/api/exclude", json={"paths": [path]}).json()["changed"] == 1
+    assert rows(m)[path]["status"] == "excluded"

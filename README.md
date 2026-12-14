@@ -37,7 +37,7 @@ bbr-mcp create-key --user portal --company '*' --role service --label "BBR porta
 # add documents: the first folder level is the topic
 bbr-mcp ingest "$HOME/BBR Documents/cmi/CMI manual.pdf" --path "cmi/CMI manual.pdf" --topics cmi,cmx
 bbr-mcp serve                   # http://127.0.0.1:8000/mcp
-pytest -q                       # 79 tests (81 with a test Postgres, see below)
+pytest -q                       # 80 tests (82 with a test Postgres, see below)
 ```
 
 The `local` embedding provider works offline and is fine for trying things out. For real
@@ -201,7 +201,9 @@ interrupted run continues where it stopped without paying twice. Preview shows h
   *Not in folder* (still indexed, file gone) and *Imported* (from OpenAI, see below).
 * **Actions**: index everything new or changed, index / re-index / remove selected files,
   preview chunks with a token and cost estimate (nothing is embedded), try a search.
-  *Remove* takes a file out of the index; it never deletes your file.
+  *Remove* takes a file out of the index; it never deletes your file (only for indexed
+  files). *Exclude* keeps files out of the index for good and hides them from the list
+  (filter *Excluded* to see them; *Include again* undoes it); both are noted in History.
 * **Same index as the MCP server.** The page calls the same ingest code as `bbr-mcp serve`
   and writes to the same `BBR_DATA_DIR`, so the portal finds what you index here.
 * **One model per collection.** The model name and size are stored with every document.

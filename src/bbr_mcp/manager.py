@@ -74,7 +74,7 @@ CREATE INDEX IF NOT EXISTS history_path ON history(path);
 """
 # Columns added after 0.2: per-file document number/revision overrides ("" = none) and an
 # explicit "this file replaces that one" link set by Replace file.
-MANIFEST_ADDED = ("doc_number TEXT", "doc_revision TEXT", "replaces TEXT")
+MANIFEST_ADDED = ("doc_number TEXT", "doc_revision TEXT", "replaces TEXT", "excluded INTEGER")
 
 def suggest_topics(path: str, taxonomy: Taxonomy | None = None) -> list[str]:
     """Tags suggested from the file name by the tag list (bbr-taxonomy.json)."""
@@ -662,7 +662,9 @@ class Manager:
             row.update(chunks=doc["passages"] if doc else None, model=doc["embedder"] if doc else None,
                        indexed_at=doc["indexed_at"] if doc else None, error=None,
                        kind="image" if is_image(path) else path.rsplit(".", 1)[-1].lower())
-            if info.get("invalid"):
+            if record.get("excluded"):
+                row.update(status="excluded")
+            elif info.get("invalid"):
                 row.update(status="failed", error=info["invalid"])
             elif record.get("error") and record.get("error_sha") == info["sha256"]:
                 row.update(status="failed", error=record["error"])
@@ -818,6 +820,21 @@ class Manager:
                 self.manifest.log(path, "removed from index", doc)
             self.manifest.update(path, error=None, error_sha=None, chunks=None, model=None, indexed_at=None)
         return removed
+
+    def exclude(self, paths: list[str], on: bool = True) -> dict[str, int]:
+        """Keep files out of the index (and out of the list unless shown), or include them
+        again. Excluding an indexed file also removes it from the index."""
+        removed = 0
+        for path in paths:
+            if on:
+                doc = self.service.index.get_document(document_id(self.company, path))
+                if doc and self.service.delete(self.admin, path, self.company):
+                    removed += 1
+            for entry in self.collections.values():
+                entry["manifest"].update(path, excluded=1 if on else None)
+            self.manifest.log(path, "excluded" if on else "included again", None,
+                              "removed from the index too" if on and removed else None)
+        return {"changed": len(paths), "removed": removed}
 
     def pending_paths(self) -> list[str]:
         return [r["path"] for r in self.scan() if r["status"] in PENDING]
@@ -1152,6 +1169,8 @@ def create_manager_app(manager: Manager):
         Route("/api/compare", compare, methods=["POST"]),
         Route("/api/pick", pick, methods=["POST"]),
         Route("/api/history", history),
+        Route("/api/exclude", post(lambda d: manager.exclude([str(p) for p in d.get("paths") or []],
+                                                             d.get("on", True) is not False)), methods=["POST"]),
         Route("/api/admin/tags", post(lambda d: manager.edit_tags(str(d.get("action") or ""), d)), methods=["POST"]),
         Route("/api/compact", post(lambda d: manager.compact()), methods=["POST"]),
         Route("/api/details", post(details), methods=["POST"]),

@@ -101,5 +101,6 @@ tr:hover td{background:#0f2038}
 .admin-tags td,.admin-tags th{padding:4px 6px;border-bottom:1px solid #142742;vertical-align:middle}
 .admin-tags input{width:100%;box-sizing:border-box;padding:5px 8px}.admin-tags input.narrow{min-width:90px}
 .admin-tags .add-row input{border-style:dashed}.danger-link{color:#ffb3b3!important}
+.s-excluded{background:#262f3d;color:#8aa0bb}.excluded-row{opacity:.7}
 .s-duplicate{background:#262f3d;color:#b7c3d4}
 .brand h1{white-space:nowrap}

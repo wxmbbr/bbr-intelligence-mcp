@@ -14,6 +14,7 @@ const STATUS = {
   imported: ["Imported", "Text imported from an OpenAI vector store"],
   moved: ["Moved", "Same content as an indexed file that is gone from its old place: indexing moves it and keeps its history"],
   revised: ["New revision", "Replaces an indexed file (same document number, or Replace file): indexing swaps the old version out of the search and keeps the history"],
+  excluded: ["Excluded", "Kept out of the index on purpose; hidden from the list unless you show excluded files"],
   duplicate: ["Source preferred", "A Word or PowerPoint file with the same name is indexed instead of this PDF"],
 };
 
@@ -171,7 +172,7 @@ function renderVision() {
 
 function renderCounts() {
   const counts = state.counts;
-  const total = state.files.length;
+  const total = state.files.length - (counts.excluded || 0);
   const chips = [el("button", { class: "chip" + (statusFilter ? "" : " active"), onclick: () => setStatus("") },
     el("strong", { text: String(total) }), "files")];
   for (const key of Object.keys(STATUS)) {
@@ -201,7 +202,7 @@ function visibleFiles() {
   const text = $("filter").value.trim().toLowerCase();
   const topic = $("topic-filter").value;
   return state.files.filter((f) =>
-    (!statusFilter || f.status === statusFilter) &&
+    (statusFilter ? f.status === statusFilter : f.status !== "excluded") &&
     (!topic || (f.topics || []).includes(topic)) &&
     (!text || f.path.toLowerCase().includes(text)));
 }
@@ -230,6 +231,14 @@ function renderRows() {
     if (f.replaces) status.append(el("div", { class: "muted small", text: (f.status === "moved" ? "from " : "replaces ") + f.replaces +
       (f.replaces_revision ? ` (rev ${f.replaces_revision})` : "") }));
     const actions = el("td", { class: "row-actions" });
+    if (f.status === "excluded") {
+      actions.append(el("button", { class: "link", onclick: () => excludePaths([f.path], false), text: "Include again" }),
+        el("button", { class: "link", onclick: () => openHistory(f), text: "History" }));
+      return el("tr", { class: "excluded-row" },
+        el("td", { class: "c" }, box),
+        el("td", {}, el("div", { class: "file" }, el("span", { class: "kind", text: f.kind }), el("div", { class: "name", text: f.path }))),
+        el("td", {}), el("td", {}, status), el("td", {}), el("td", {}), actions);
+    }
     if (!["missing", "imported", "needs-vision"].includes(f.status)) {
       actions.append(
         el("button", { class: "link", onclick: () => openPreview(f), text: "Preview" }),
@@ -362,7 +371,11 @@ function renderSelection() {
   const busy = running();
   $("btn-sel-index").disabled = !n || busy || state.model_mismatch;
   $("btn-sel-reindex").disabled = !n || busy || state.model_mismatch;
-  $("btn-sel-remove").disabled = !n || busy;
+  const anyIndexed = state.files.some((f) => selected.has(f.path) && f.chunks != null);
+  $("btn-sel-remove").disabled = !n || busy || !anyIndexed;
+  $("btn-sel-remove").title = n && !anyIndexed ? "None of the selected files is in the index" : "Take the selected files out of the search index (your files are not touched)";
+  $("btn-sel-exclude").disabled = !n || busy;
+  $("btn-sel-exclude").textContent = n && [...selected].every((p) => state.files.find((f) => f.path === p && f.status === "excluded")) ? "Include again" : "Exclude";
   $("btn-sel-tags").disabled = !n;
   $("btn-sel-suggest").disabled = !n || !state.files.some((f) => selected.has(f.path) && f.suggested_topics);
 }
@@ -499,10 +512,30 @@ async function migrate() {
 }
 
 async function removePaths(paths) {
-  if (!confirm(`Remove ${paths.length} file(s) from the search index? Your files in the folder are not touched.`)) return;
+  const indexed = paths.filter((p) => state.files.find((f) => f.path === p && f.chunks != null));
+  if (!indexed.length) {
+    toast("None of these files is in the index yet, so there is nothing to remove. To keep them out, use Exclude.", true);
+    return;
+  }
+  const skipped = paths.length - indexed.length;
+  if (!confirm(`Remove ${indexed.length} file(s) from the search index?` + (skipped ? ` (${skipped} selected file(s) are not indexed and stay as they are.)` : "") +
+    "\n\nYour files in the folder are not touched; they show as New again. To keep them out for good, use Exclude.")) return;
   try {
-    const r = await api("/api/remove", { paths });
-    toast(`Removed ${r.removed} from the index`);
+    const r = await api("/api/remove", { paths: indexed });
+    toast(`Removed ${r.removed} file(s) from the index.`);
+    await refresh();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function excludePaths(paths, on = true) {
+  if (!paths.length) return;
+  const indexed = paths.filter((p) => state.files.find((f) => f.path === p && f.chunks != null)).length;
+  if (on && !confirm(`Exclude ${paths.length} file(s)? They are kept out of the index and hidden from the list (show them with the Excluded filter).` +
+    (indexed ? `\n\n${indexed} of them are indexed now and will be removed from the index.` : ""))) return;
+  try {
+    const r = await api("/api/exclude", { paths, on });
+    toast(on ? `Excluded ${r.changed} file(s)` + (r.removed ? `, ${r.removed} removed from the index.` : ".") : `Included ${r.changed} file(s) again; index them when ready.`);
+    selected = new Set();
     await refresh();
   } catch (e) { toast(e.message, true); }
 }
@@ -709,6 +742,11 @@ document.addEventListener("DOMContentLoaded", () => {
   $("btn-sel-index").onclick = () => indexPaths([...selected].filter((p) => state.files.find((f) => f.path === p && f.status !== "missing")));
   $("btn-sel-reindex").onclick = () => indexPaths([...selected].filter((p) => state.files.find((f) => f.path === p && f.status !== "missing")), true);
   $("btn-sel-remove").onclick = () => removePaths([...selected]);
+  $("btn-sel-exclude").onclick = () => {
+    const paths = [...selected];
+    const allExcluded = paths.every((p) => state.files.find((f) => f.path === p && f.status === "excluded"));
+    excludePaths(paths, !allExcluded);
+  };
   $("btn-sel-tags").onclick = () => {
     const tags = prompt(`Tags for the ${selected.size} ticked file(s), separated by commas (e.g. cmx, eta). Leave empty to go back to the folder default.`, "");
     if (tags !== null) setTags([...selected], { topics: tags });
