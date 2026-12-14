@@ -50,7 +50,7 @@ from .extract import ALLOWED_EXTENSIONS, is_image
 from .ranking import parse_topics
 from .service import KnowledgeService, document_id, normalize_path, parse_document_id
 from .sync import TOPIC_FILE, sha256_file
-from .taxonomy import Taxonomy
+from .taxonomy import Taxonomy, TaxonomyEditor
 from .embeddings import ollama_status
 from .vision import estimate_cost, make_describer
 
@@ -324,6 +324,79 @@ class Manager:
                 self.set_file_topics(path, topics)
             done += 1
         return done
+
+    # ------------------------------------------------------------------ admin: tag list
+    def tag_usage(self) -> dict[str, int]:
+        """Tag -> number of files that carry it (source files and indexed documents)."""
+        usage: dict[str, int] = {}
+        for row in self.scan():
+            for tag in row.get("topics") or []:
+                usage[tag] = usage.get(tag, 0) + 1
+        return usage
+
+    def edit_tags(self, action: str, data: dict[str, Any]) -> dict[str, Any]:
+        """The Admin page's tag list editor. Renames, merges and deletes also change the
+        tags on files and on indexed documents (no new embeddings), with a History entry."""
+        editor = TaxonomyEditor(self.taxonomy)
+        tag = str(data.get("tag") or "").strip().lower()
+        if action in ("add", "edit"):
+            editor.upsert(tag, data.get("label"), data.get("group"), data.get("aliases"), data.get("implies"),
+                          new=action == "add")
+            return {"ok": True}
+        if action == "add-group":
+            return {"group": editor.add_group(str(data.get("label") or ""))}
+        if action == "rename-group":
+            editor.rename_group(str(data.get("group") or ""), str(data.get("label") or ""))
+            return {"ok": True}
+        if action == "delete-group":
+            editor.delete_group(str(data.get("group") or ""))
+            return {"ok": True}
+        if action in ("rename", "merge", "delete"):
+            self._idle()
+            new = None if action == "delete" else str(data.get("to") or "").strip().lower()
+            if action != "delete" and not new:
+                raise ValueError("Name the new tag")
+            if new == tag:
+                raise ValueError("That is the same tag")
+            if action == "rename" and new in self.taxonomy.tags:
+                raise ValueError(f"'{new}' exists already: use Merge")
+            if action == "merge" and new not in self.taxonomy.tags:
+                raise ValueError(f"'{new}' is not in the list")
+            editor.replace(tag, new)
+            return {"ok": True, "files": self._retag_everywhere(tag, new, action)}
+        raise ValueError("Unknown action")
+
+    def _retag_everywhere(self, old: str, new: str | None, action: str) -> int:
+        swap = lambda tags: parse_topics([new if t == old else t for t in tags if new or t != old])  # noqa: E731
+        with self.config_lock:  # folder settings: fixed tags, subfolder tags
+            for source in self.config["sources"]:
+                source["topics"] = swap(source.get("topics") or [])
+                for folder, tags in list(source["folder_topics"].items()):
+                    source["folder_topics"][folder] = swap(tags)
+                root = Path(source["path"])
+                if source["mode"] == "subfolders" and root.is_dir():
+                    for sub in (p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+                        if sub not in source["folder_topics"]:
+                            default = self.folder_default_topics(source, sub)
+                            if old in default:
+                                source["folder_topics"][sub] = swap(default)
+            self._save_config()
+        detail = f"tag {old} " + ({"rename": f"renamed to {new}", "merge": f"merged into {new}"}.get(action, "deleted"))
+        changed = 0
+        for entry in self.collections.values():
+            manifest, service = entry["manifest"], entry["service"]
+            for path, record in manifest.all().items():  # tags set by hand on single files
+                if record.get("topics_override"):
+                    tags = json.loads(record["topics_override"])
+                    if old in tags:
+                        manifest.update(path, topics_override=json.dumps(swap(tags)) if swap(tags) else None)
+            for doc in service.index.list_documents():  # indexed documents: tags only, no re-embedding
+                if old in doc["topics"]:
+                    doc["topics"] = swap(doc["topics"])
+                    service.index.save_document(doc)
+                    manifest.log(doc["path"], "tags changed", doc, detail)
+                    changed += 1
+        return changed
 
     def set_file_identity(self, path: str, doc_number: Any = None, doc_revision: Any = None) -> None:
         """Override the document number/revision read from the file name. None = from the
@@ -678,6 +751,8 @@ class Manager:
             "offline_model": embedder.name.startswith("local-hash"),
             "storage": self.storage(),
             "taxonomy": self.taxonomy.summary(),
+            "tag_usage": {t: n for t, n in ((t, sum(1 for r in rows if t in (r.get("topics") or [])))
+                                            for t in {t for r in rows for t in r.get("topics") or []})},
             "collection": self.collection,
             "collections": self.collections_info(),
             "ollama": ollama_status(settings) if self.local_factory is not None else None,
@@ -1077,6 +1152,7 @@ def create_manager_app(manager: Manager):
         Route("/api/compare", compare, methods=["POST"]),
         Route("/api/pick", pick, methods=["POST"]),
         Route("/api/history", history),
+        Route("/api/admin/tags", post(lambda d: manager.edit_tags(str(d.get("action") or ""), d)), methods=["POST"]),
         Route("/api/compact", post(lambda d: manager.compact()), methods=["POST"]),
         Route("/api/details", post(details), methods=["POST"]),
         Route("/api/replace", post(replace), methods=["POST"]),

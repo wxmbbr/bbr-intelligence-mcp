@@ -264,24 +264,75 @@ function tagLabel(id) {
   return null;
 }
 
+async function tagAction(action, body, message) {
+  try {
+    const r = await api("/api/admin/tags", { action, ...body });
+    toast(message + (r.files ? ` ${r.files} indexed file(s) updated.` : ""));
+    await refresh();
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+
 function renderTaxonomy() {
   const tx = state.taxonomy;
   if (!tx) return;
-  $("taxonomy-file").textContent = `${tx.groups.reduce((n, g) => n + g.tags.length, 0)} tags · edit ${tx.file}`;
-  const used = {};
-  for (const f of state.files) for (const t of f.topics || []) used[t] = (used[t] || 0) + 1;
+  const usage = state.tag_usage || {};
+  $("taxonomy-file").textContent = `${tx.groups.reduce((n, g) => n + g.tags.length, 0)} tags · ${tx.file}`;
   const body = [];
   if (tx.error) body.push(el("p", { class: "err", text: `The tag list file has an error, so the last good version is used: ${tx.error}` }));
+  const groupOptions = (value) => tx.groups.map((g) => el("option", { value: g.id, selected: g.id === value, text: g.label }));
   for (const g of tx.groups) {
-    body.push(el("h3", { text: g.label }), el("div", { class: "taxo" }, g.tags.map((t) => el("div", { class: "taxo-tag", title: `Found in file names as: ${t.aliases.join(", ") || t.id}` + (t.implies.length ? `\nAlso adds: ${t.implies.join(", ")}` : "") },
-      el("span", { class: "tag", text: t.id }), el("span", { class: "small", text: t.label }),
-      used[t.id] ? el("span", { class: "muted small", text: `${used[t.id]} file(s)` } ) : null))));
+    const rows = g.tags.map((t) => {
+      const label = el("input", { value: t.label, "aria-label": `Label of ${t.id}` });
+      const aliases = el("input", { value: t.aliases.join(", "), "aria-label": `Words for ${t.id}` });
+      const implies = el("input", { value: t.implies.join(", "), "aria-label": `Tags added with ${t.id}`, class: "narrow" });
+      const group = el("select", { "aria-label": `Group of ${t.id}` }, groupOptions(g.id));
+      const n = usage[t.id] || 0;
+      return el("tr", {},
+        el("td", {}, el("span", { class: "tag", text: t.id })), el("td", {}, label), el("td", {}, aliases), el("td", {}, implies), el("td", {}, group),
+        el("td", { class: "r small", text: n ? String(n) : "–" }),
+        el("td", { class: "row-actions" },
+          el("button", { class: "link", text: "Save", onclick: () => tagAction("edit", { tag: t.id, label: label.value, aliases: aliases.value, implies: implies.value, group: group.value }, `Saved ${t.id}.`) }),
+          el("button", { class: "link", text: "Rename…", onclick: () => {
+            const to = prompt(`New name for "${t.id}" (lowercase, e.g. supply-chain).` + (n ? ` ${n} file(s) carry it and will be updated.` : ""), t.id);
+            if (to && to !== t.id) tagAction("rename", { tag: t.id, to }, `Renamed ${t.id} to ${to}.`);
+          } }),
+          el("button", { class: "link", text: "Merge…", onclick: () => {
+            const to = prompt(`Merge "${t.id}" into which tag? Files with ${t.id} get that tag instead` + (n ? ` (${n} file(s)).` : "."), "");
+            if (to) tagAction("merge", { tag: t.id, to: to.trim().toLowerCase() }, `Merged ${t.id} into ${to}.`);
+          } }),
+          el("button", { class: "link danger-link", text: "Delete", onclick: () => {
+            if (confirm(n ? `Delete "${t.id}"? It is removed from the list AND from ${n} file(s) that carry it.` : `Delete "${t.id}" from the list?`))
+              tagAction("delete", { tag: t.id }, `Deleted ${t.id}.`);
+          } })));
+    });
+    const newId = el("input", { placeholder: "new-tag", "aria-label": `New tag in ${g.label}`, class: "narrow" });
+    const newLabel = el("input", { placeholder: "Label", "aria-label": "Label of the new tag" });
+    const newAliases = el("input", { placeholder: "words in file names", "aria-label": "Words of the new tag" });
+    rows.push(el("tr", { class: "add-row" }, el("td", {}, newId), el("td", {}, newLabel), el("td", {}, newAliases), el("td", {}), el("td", {}), el("td", {}),
+      el("td", { class: "row-actions" }, el("button", { class: "primary", text: "Add tag", onclick: () => {
+        if (newId.value.trim()) tagAction("add", { tag: newId.value.trim().toLowerCase(), label: newLabel.value, aliases: newAliases.value, group: g.id }, `Added ${newId.value.trim()}.`);
+      } }))));
+    body.push(el("div", { class: "admin-group" },
+      el("div", { class: "admin-head" }, el("h3", { text: g.label }),
+        el("button", { class: "link", text: "Rename group", onclick: () => { const l = prompt("Group name", g.label); if (l) tagAction("rename-group", { group: g.id, label: l }, "Group renamed."); } }),
+        g.tags.length ? null : el("button", { class: "link", text: "Delete group", onclick: () => tagAction("delete-group", { group: g.id }, "Group deleted.") })),
+      el("table", { class: "admin-tags" },
+        el("thead", {}, el("tr", {}, ["Tag", "Label", "Found in file names as", "Also adds", "Group", "Files", ""].map((h) => el("th", { text: h })))),
+        el("tbody", {}, rows))));
   }
   const tools = Object.entries(tx.portal_tools || {});
   if (tools.length) body.push(el("h3", { text: "Portal tools search these tags" }),
     el("p", { class: "small", text: tools.map(([tool, tags]) => `${tool}: ${tags.join(", ")}`).join(" · ") }));
-  body.push(el("p", { class: "muted small", text: "Edit the file in any text editor; the page reads it again on Refresh. Tags not in the list still work but are shown in orange." }));
   $("taxonomy-body").replaceChildren(...body);
+}
+
+function showView(name) {
+  $("view-docs").classList.toggle("hidden", name !== "docs");
+  $("view-admin").classList.toggle("hidden", name !== "admin");
+  $("nav-docs").classList.toggle("on", name === "docs");
+  $("nav-admin").classList.toggle("on", name === "admin");
+  if (name === "admin") renderTaxonomy();
 }
 
 function editTagsInline(f, cell) {
@@ -395,7 +446,7 @@ function render() {
   renderRows();
   renderSelection();
   renderSources();
-  renderTaxonomy();
+  if (!$("view-admin").classList.contains("hidden")) renderTaxonomy();
   renderJob(state.job);
 }
 
@@ -651,6 +702,9 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (err) { toast(err.message, true); }
   };
   $("compare-form").onsubmit = runCompare;
+  $("nav-docs").onclick = () => showView("docs");
+  $("nav-admin").onclick = () => showView("admin");
+  $("btn-add-group").onclick = () => { const l = prompt("Name of the new group, e.g. Region"); if (l) tagAction("add-group", { label: l }, `Added group ${l}.`); };
   $("btn-cancel").onclick = () => api("/api/cancel", {}).catch((e) => toast(e.message, true));
   $("btn-sel-index").onclick = () => indexPaths([...selected].filter((p) => state.files.find((f) => f.path === p && f.status !== "missing")));
   $("btn-sel-reindex").onclick = () => indexPaths([...selected].filter((p) => state.files.find((f) => f.path === p && f.status !== "missing")), true);

@@ -13,6 +13,7 @@ import json
 import re
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -106,3 +107,133 @@ class Taxonomy:
                              for t, e in self.tags.items() if e["group"] == group["id"]]
         return {"file": str(self.path), "error": self.error, "groups": groups,
                 "portal_tools": self.data.get("portal_tools", {})}
+
+
+SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def clean_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    items = value.split(",") if isinstance(value, str) else list(value)
+    out: list[str] = []
+    for item in items:
+        item = str(item).strip().lower()
+        if item and item not in out:
+            out.append(item)
+    return out
+
+
+class TaxonomyEditor:
+    """Changes to the tag list file, each one validated and saved with a backup of the
+    previous version in ``taxonomy-backups/`` next to it."""
+
+    def __init__(self, taxonomy: Taxonomy):
+        self.taxonomy = taxonomy
+
+    def _load(self) -> dict[str, Any]:
+        self.taxonomy.reload()
+        return json.loads(json.dumps(self.taxonomy.data))  # a copy to change
+
+    def save(self, data: dict[str, Any]) -> None:
+        groups = {g["id"] for g in data.get("groups", [])}
+        for tag, entry in data["tags"].items():
+            if not SLUG.match(tag):
+                raise ValueError(f"Tag '{tag}': use lowercase letters, digits and hyphens (e.g. supply-chain)")
+            if entry.get("group") not in groups:
+                raise ValueError(f"Tag '{tag}': unknown group '{entry.get('group')}'")
+            for implied in entry.get("implies") or []:
+                if implied not in data["tags"]:
+                    raise ValueError(f"Tag '{tag}' adds '{implied}', which is not in the list")
+                if implied == tag:
+                    raise ValueError(f"Tag '{tag}' cannot add itself")
+        path = self.taxonomy.path
+        if path == DEFAULT:
+            raise ValueError("The built-in list is read-only; the manager edits its copy in the data folder")
+        if path.exists():
+            backups = path.parent / "taxonomy-backups"
+            backups.mkdir(exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            shutil.copyfile(path, backups / f"bbr-taxonomy-{stamp}-{time.time_ns() % 1_000_000:06d}.json")
+        for entry in data["tags"].values():  # keep the file tidy: drop empty fields
+            for key in ("aliases", "implies", "description"):
+                if not entry.get(key):
+                    entry.pop(key, None)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", "utf-8")
+        tmp.replace(path)
+        self.taxonomy._mtime = None
+        self.taxonomy.reload()
+
+    def upsert(self, tag: str, label: str | None = None, group: str | None = None,
+               aliases: Any = None, implies: Any = None, new: bool = False) -> None:
+        tag = str(tag or "").strip().lower()
+        data = self._load()
+        if new and tag in data["tags"]:
+            raise ValueError(f"'{tag}' is already in the list")
+        if not new and tag not in data["tags"]:
+            raise ValueError(f"'{tag}' is not in the list")
+        entry = data["tags"].setdefault(tag, {"group": group or (data["groups"][0]["id"] if data["groups"] else "")})
+        if label is not None:
+            entry["label"] = str(label).strip() or tag
+        entry.setdefault("label", tag)
+        if group is not None:
+            entry["group"] = str(group)
+        if aliases is not None:
+            entry["aliases"] = clean_list(aliases)
+        if implies is not None:
+            entry["implies"] = clean_list(implies)
+        self.save(data)
+
+    def add_group(self, label: str) -> str:
+        label = str(label or "").strip()
+        if not label:
+            raise ValueError("Give the group a name")
+        gid = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or "group"
+        data = self._load()
+        if any(g["id"] == gid for g in data["groups"]):
+            raise ValueError(f"Group '{label}' exists already")
+        data["groups"].append({"id": gid, "label": label})
+        self.save(data)
+        return gid
+
+    def rename_group(self, gid: str, label: str) -> None:
+        data = self._load()
+        group = next((g for g in data["groups"] if g["id"] == gid), None)
+        if group is None:
+            raise ValueError("Unknown group")
+        group["label"] = str(label or "").strip() or group["label"]
+        self.save(data)
+
+    def delete_group(self, gid: str) -> None:
+        data = self._load()
+        if any(e.get("group") == gid for e in data["tags"].values()):
+            raise ValueError("Move or delete the group's tags first")
+        data["groups"] = [g for g in data["groups"] if g["id"] != gid]
+        self.save(data)
+
+    def replace(self, old: str, new: str | None) -> None:
+        """Rename ``old`` to ``new`` (merge, if ``new`` exists), or delete it (``new`` None)."""
+        data = self._load()
+        if old not in data["tags"]:
+            raise ValueError(f"'{old}' is not in the list")
+        entry = data["tags"].pop(old)
+        if new:
+            if not SLUG.match(new):
+                raise ValueError(f"'{new}': use lowercase letters, digits and hyphens")
+            target = data["tags"].get(new)
+            if target is None:
+                data["tags"][new] = entry
+                if old not in entry.get("aliases", []):
+                    entry.setdefault("aliases", []).append(old)  # file names that said 'old' still match
+            else:  # merge: the target keeps its label and group, and gains the aliases
+                target["aliases"] = clean_list((target.get("aliases") or []) + (entry.get("aliases") or []) + [old])
+                target["implies"] = [i for i in clean_list((target.get("implies") or []) + (entry.get("implies") or []))
+                                     if i != new]
+        for other_id, other in data["tags"].items():
+            implies = [new if i == old else i for i in other.get("implies") or [] if new or i != old]
+            other["implies"] = [i for i in clean_list(implies) if i and i != other_id]
+        tools = data.get("portal_tools") or {}
+        for tool, tags in tools.items():
+            tools[tool] = clean_list([new if t == old else t for t in tags if new or t != old])
+        self.save(data)

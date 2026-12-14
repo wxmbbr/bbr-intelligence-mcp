@@ -11,12 +11,26 @@
 <body>
 <header class="top">
   <div class="brand"><a href="https://www.bbrnetwork.com" target="_blank" rel="noopener" class="logo"><img src="/static/bbr-logo-round-white.png" alt="BBR" height="44"></a><div><h1>BBR Document Manager</h1><p id="root" class="muted">Loading…</p></div></div>
+  <nav class="views"><button id="nav-docs" class="on">Documents</button><button id="nav-admin">Admin</button></nav>
   <div class="badges" id="badges"></div>
 </header>
 
 <div id="alerts"></div>
 
-<main>
+<main id="view-admin" class="hidden">
+  <section class="panel">
+    <h2>Admin</h2>
+    <p class="muted small">Settings that shape the whole knowledge base. Starting with the tag list; more will follow here (access keys, companies, index health).</p>
+  </section>
+  <section class="panel" style="margin-top:16px">
+    <div class="admin-head"><h2>Tag list</h2><span class="muted small" id="taxonomy-file"></span><span class="spacer"></span>
+      <button id="btn-add-group">Add group</button></div>
+    <p class="muted small">Tags people and the portal search by. <b>Found in file names as</b>: words that suggest the tag (5+ letters also match inside words). <b>Also adds</b>: tags that come with it (cmi adds cmx). Rename, merge and delete also change the tags on your files and in the index (no new embeddings) and are noted in each file's History. Every change keeps a backup of the previous list.</p>
+    <div id="taxonomy-body"></div>
+  </section>
+</main>
+
+<main id="view-docs">
   <section class="panel models" id="models"></section>
   <section class="panel vision-bar" id="vision"></section>
 
@@ -85,13 +99,6 @@
       <ol id="hits" class="hits"></ol>
     </section>
   </div>
-
-<section class="panel taxonomy-panel">
-  <details id="taxonomy">
-    <summary><h2>Tag list</h2> <span class="muted small" id="taxonomy-file"></span></summary>
-    <div id="taxonomy-body"></div>
-  </details>
-</section>
 
 <section class="panel compare-panel" id="compare-panel">
   <h2>Compare online and local models</h2>

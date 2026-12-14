@@ -37,7 +37,7 @@ bbr-mcp create-key --user portal --company '*' --role service --label "BBR porta
 # add documents: the first folder level is the topic
 bbr-mcp ingest "$HOME/BBR Documents/cmi/CMI manual.pdf" --path "cmi/CMI manual.pdf" --topics cmi,cmx
 bbr-mcp serve                   # http://127.0.0.1:8000/mcp
-pytest -q                       # 75 tests (77 with a test Postgres, see below)
+pytest -q                       # 79 tests (81 with a test Postgres, see below)
 ```
 
 The `local` embedding provider works offline and is fine for trying things out. For real
@@ -170,7 +170,10 @@ interrupted run continues where it stopped without paying twice. Preview shows h
   product/system, application, document type, language. Each tag has a label, aliases
   (looked for in file names to suggest it) and implied tags (`cmi` -> `cmx`). The page shows
   the list with how many files use each tag, and flags tags that are not in it (orange).
-  Edit the file in any editor; Refresh picks it up.
+  Manage it on the page under **Admin > Tag list**: add, edit, move between groups, rename,
+  merge and delete tags, and add groups. Rename, merge and delete also change the tags on
+  files, folder settings and indexed documents (tags only, no new embeddings), with a History
+  entry; each change keeps a backup in `BBR_DATA_DIR/taxonomy-backups/`.
 * **Tags.** Click a file's tags to edit them; tick several files and use *Set tags…*; or
   set them per folder in *Source folders* (*Same tags for all files*). Product codes in file
   names are suggested as tags with one click, from the tag list's aliases.
