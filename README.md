@@ -37,7 +37,7 @@ bbr-mcp create-key --user portal --company '*' --role service --label "BBR porta
 # add documents: the first folder level is the topic
 bbr-mcp ingest "$HOME/BBR Documents/cmi/CMI manual.pdf" --path "cmi/CMI manual.pdf" --topics cmi,cmx
 bbr-mcp serve                   # http://127.0.0.1:8000/mcp
-pytest -q                       # 68 tests (70 with a test Postgres, see below)
+pytest -q                       # 74 tests (76 with a test Postgres, see below)
 ```
 
 The `local` embedding provider works offline and is fine for trying things out. For real
@@ -165,6 +165,10 @@ Or by hand: `set -a; source .env; set +a; bbr-mcp manager "$HOME/BBR Documents"`
 interrupted run continues where it stopped without paying twice. Preview shows how many
   figures a file has and the cost before anything is sent. `BBR_VISION_FIGURES=off` turns
   only this part off.
+* **Tags.** Click a file's tags to edit them; tick several files and use *Set tags…*; or
+  set them per folder in *Source folders* (*Same tags for all files*). Product codes in file
+  names are suggested as tags with one click (CMI, CME, CMF, CMO, CMM, CMB, CMG -> that code
+  plus `cmx`; ETA -> `eta`; EAD -> `ead`; see `TAG_HINTS` in `manager.py`).
 * **Updating a document.** Just save the new version over the file (same name): it shows as
   *Changed*, and indexing swaps it in one step. Search only ever sees one version: the new
   passages go live together and every old passage is deleted (no leftovers). To use a new

@@ -181,3 +181,40 @@ def test_repeated_updates_do_not_grow_the_index(tmp_path):
     after = m.compact()
     assert after["bytes"] < before["bytes"] and after["free_bytes"] == 0
     service.index.close()
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("02_CMI_ETA-06-0147_CMI_EN_Rev10_0702-copy.pdf", ("ETA-06-0147", "10")),
+    ("08_CMG_ETA_CMG-21-1053 Elect.pdf", ("CMG-21-1053", None)),
+    ("11_EAD 160004-00-0301-PT.pdf", ("EAD 160004-00-0301", None)),
+    ("ETA_06_0147 (1).pdf", ("ETA-06-0147", None)),
+    ("01_General Knowledge_250810.pdf", (None, None)),
+])
+def test_parse_eta_names(name, expected):
+    assert parse_document_id(name) == expected
+
+
+def test_suggested_and_bulk_tags(tmp_path):
+    from bbr_mcp.manager import suggest_topics
+
+    assert suggest_topics("02_CMI_ETA-06-0147_CMI_EN_Rev10.pdf") == ["cmi", "cmx", "eta"]
+    assert suggest_topics("01_General Knowledge.pdf") == []
+    root = tmp_path / "eta"
+    root.mkdir()
+    (root / "02_CMI_ETA-06-0147_CMI_EN_Rev10.md").write_text("# CMI\ntext")
+    (root / "03_CME_ETA-07-0168_CME_EN_Rev6.md").write_text("# CME\ntext")
+    (root / "01_General Knowledge.md").write_text("# General\ntext")
+    service = make_service(tmp_path / "d")
+    service.blobs = NoBlobStore()
+    m = Manager(service, root)
+    r = rows(m)
+    assert r["02_CMI_ETA-06-0147_CMI_EN_Rev10.md"]["suggested_topics"] == ["cmi", "cmx", "eta"]
+    assert "suggested_topics" not in r["01_General Knowledge.md"]
+    assert m.set_topics_bulk(list(r), suggested=True) == 2
+    r = rows(m)
+    assert r["03_CME_ETA-07-0168_CME_EN_Rev6.md"]["topics"] == ["cme", "cmx", "eta"]
+    assert "suggested_topics" not in r["03_CME_ETA-07-0168_CME_EN_Rev6.md"]
+    client = TestClient(create_manager_app(m))
+    assert client.post("/api/topics", json={"paths": ["01_General Knowledge.md"], "topics": "cmx, general"}).json() == {"changed": 1}
+    assert rows(m)["01_General Knowledge.md"]["topics"] == ["cmx", "general"]
+    service.index.close()

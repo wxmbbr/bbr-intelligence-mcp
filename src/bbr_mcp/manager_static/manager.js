@@ -212,8 +212,16 @@ function renderRows() {
   const rows = files.map((f) => {
     const box = el("input", { type: "checkbox", "aria-label": `Select ${f.path}`, checked: selected.has(f.path),
       onchange: (e) => { e.target.checked ? selected.add(f.path) : selected.delete(f.path); renderSelection(); } });
-    const tags = el("div", {}, ...(f.topics || []).map((t) => el("span", { class: "tag" + (f.custom_topics ? " custom" : ""), text: t })));
-    if (!(f.topics || []).length) tags.append(el("span", { class: "muted small", text: "no tag (file at top level)" }));
+    const tags = el("div", { class: "tagcell", title: "Click to edit the tags" }, ...(f.topics || []).map((t) => el("span", { class: "tag" + (f.custom_topics ? " custom" : ""), text: t })));
+    if (!(f.topics || []).length) tags.append(el("span", { class: "muted small", text: "no tag · click to add" }));
+    tags.append(el("span", { class: "edit-hint", text: "✎" }));
+    const tagCell = el("td", {}, tags);
+    if (!["missing", "imported"].includes(f.status)) tags.onclick = () => editTagsInline(f, tagCell);
+    if (f.suggested_topics) {
+      tagCell.append(el("div", { class: "suggest" }, el("span", { class: "muted small", text: "Suggested: " }),
+        ...f.suggested_topics.map((t) => el("span", { class: "tag ghosttag", text: t })),
+        el("button", { class: "link", onclick: () => setTags([f.path], { suggested: true }), text: "Use" })));
+    }
     const status = el("div", {}, el("span", { class: `status s-${f.status}`, title: STATUS[f.status][1], text: STATUS[f.status][0] }));
     if (f.error) status.append(el("div", { class: f.status === "duplicate" ? "muted small" : "err", text: f.error }));
     if (f.replaces) status.append(el("div", { class: "muted small", text: (f.status === "moved" ? "from " : "replaces ") + f.replaces +
@@ -237,7 +245,7 @@ function renderRows() {
         el("div", {}, el("div", { class: "name", text: f.path }),
           (f.doc_number || f.doc_revision) ? el("div", { class: "docid", title: f.custom_identity ? "Set by you" : "Read from the file name", text: [f.doc_number, f.doc_revision && `Rev ${f.doc_revision}`].filter(Boolean).join(" · ") }) : null,
           el("div", { class: "muted small", text: [size(f.size), f.modified && `modified ${when(f.modified)}`].filter(Boolean).join(" · ") })))),
-      el("td", {}, tags),
+      tagCell,
       el("td", {}, status),
       el("td", { class: "r", text: f.chunks == null ? "–" : String(f.chunks) }),
       el("td", { class: "small", title: f.model || "" }, when(f.indexed_at)),
@@ -248,6 +256,24 @@ function renderRows() {
   $("check-all").checked = files.length > 0 && files.every((f) => selected.has(f.path));
 }
 
+function editTagsInline(f, cell) {
+  const input = el("input", { value: (f.topics || []).join(", "), placeholder: "e.g. cmi, cmx, eta", "aria-label": `Tags for ${f.path}`, style: "width:100%" });
+  const save = () => setTags([f.path], { topics: input.value });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") save(); if (e.key === "Escape") renderRows(); });
+  cell.replaceChildren(input, el("div", { class: "actions", style: "margin-top:4px" },
+    el("button", { class: "primary", onclick: save, text: "Save" }), el("button", { class: "ghost", onclick: renderRows, text: "Cancel" }),
+    f.custom_topics ? el("button", { class: "link", onclick: () => setTags([f.path], { topics: "" }), text: "Folder default" }) : null));
+  input.focus();
+}
+
+async function setTags(paths, body) {
+  try {
+    const r = await api("/api/topics", { paths, ...body });
+    toast(`Tags set on ${r.changed} file(s). ` + (state.files.some((f) => paths.includes(f.path) && f.chunks != null) ? "Index them to apply (no new embeddings needed)." : ""));
+    await refresh();
+  } catch (e) { toast(e.message, true); }
+}
+
 function renderSelection() {
   const n = selected.size;
   $("selected").textContent = n ? `${n} selected` : "";
@@ -255,6 +281,8 @@ function renderSelection() {
   $("btn-sel-index").disabled = !n || busy || state.model_mismatch;
   $("btn-sel-reindex").disabled = !n || busy || state.model_mismatch;
   $("btn-sel-remove").disabled = !n || busy;
+  $("btn-sel-tags").disabled = !n;
+  $("btn-sel-suggest").disabled = !n || !state.files.some((f) => selected.has(f.path) && f.suggested_topics);
 }
 
 function tagEditor(value, onSave, label) {
@@ -595,6 +623,11 @@ document.addEventListener("DOMContentLoaded", () => {
   $("btn-sel-index").onclick = () => indexPaths([...selected].filter((p) => state.files.find((f) => f.path === p && f.status !== "missing")));
   $("btn-sel-reindex").onclick = () => indexPaths([...selected].filter((p) => state.files.find((f) => f.path === p && f.status !== "missing")), true);
   $("btn-sel-remove").onclick = () => removePaths([...selected]);
+  $("btn-sel-tags").onclick = () => {
+    const tags = prompt(`Tags for the ${selected.size} ticked file(s), separated by commas (e.g. cmx, eta). Leave empty to go back to the folder default.`, "");
+    if (tags !== null) setTags([...selected], { topics: tags });
+  };
+  $("btn-sel-suggest").onclick = () => setTags([...selected], { suggested: true });
   $("filter").oninput = renderRows;
   $("topic-filter").onchange = renderRows;
   $("status-filter").onchange = (e) => setStatus(e.target.value);

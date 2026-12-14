@@ -88,4 +88,7 @@ tr:hover td{background:#0f2038}
 .s-moved,.s-revised{background:#26214a;color:#cbbcff}
 .history{padding-left:18px}.history li{margin-bottom:12px}
 .drawer h3{font-size:14px;margin:0 0 6px}
+.tagcell{cursor:pointer;border-radius:8px;padding:2px 4px;margin:-2px -4px}.tagcell:hover{background:#0d2f5c}
+.edit-hint{opacity:0;margin-left:6px;color:var(--cyan);font-size:12px}.tagcell:hover .edit-hint{opacity:1}
+.suggest{margin-top:4px}.tag.ghosttag{background:transparent;border:1px dashed #3b6aa5;color:#9cc8ff}
 .s-duplicate{background:#262f3d;color:#b7c3d4}

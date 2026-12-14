@@ -56,20 +56,31 @@ def public_document(doc: dict[str, Any]) -> dict[str, Any]:
 
 _REV = re.compile(r"(?:^|[\s_.(\-])(?:rev(?:ision)?[\s_.\-]{0,2}([a-z]{1,2}\d{0,2}|\d{1,3})|[rv](\d{1,3}))"
                   r"(?=$|[\s_.)\-])", re.IGNORECASE)
-_NUMBER = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,}(?:[-_.][A-Z0-9]+)+(?![A-Za-z0-9])")
+_NUMBER = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,}(?:[-.][A-Z0-9]+)+(?![A-Za-z0-9])")
+# Approvals and standards with their own number formats, tried first.
+_KNOWN_NUMBERS = (
+    re.compile(r"(?<![A-Za-z0-9])ETA[-_ ]?\d{2}[-/_]\d{4}(?!\d)", re.IGNORECASE),           # ETA-06-0147
+    re.compile(r"(?<![A-Za-z0-9])EAD[-_ ]?\d{6}-\d{2}-\d{4}(?!\d)", re.IGNORECASE),        # EAD 160004-00-0301
+)
+_COPY = re.compile(r"(?:[-_ ]+(?:copy|kopie|copie|copia)(?:[-_ ]?\d+)?|\s*\(\d+\))+$", re.IGNORECASE)
 
 
 def parse_document_id(filename: str) -> tuple[str | None, str | None]:
     """Document number and revision from a file name, when it follows a usual pattern:
     ``BBR-CMI-TD-001_Rev C.pdf`` -> ("BBR-CMI-TD-001", "C"); ``PT-2025-014 R03.docx`` ->
     ("PT-2025-014", "03"). Either part is None when not found (set it on the page)."""
-    stem = filename.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    stem = _COPY.sub("", filename.rsplit("/", 1)[-1].rsplit(".", 1)[0])  # "x-copy", "x (1)"
     revision = None
     rev = _REV.search(stem)
     if rev:
         revision = (rev.group(1) or rev.group(2)).upper()
         stem = stem[:rev.start()] + " " + stem[rev.end():]
     number = None
+    for known in _KNOWN_NUMBERS:
+        found = known.search(stem)
+        if found:
+            value = found.group(0).upper().replace("_", "-")
+            return re.sub(r"^(ETA|EAD)(?=\d)", r"\1-" if value.startswith("ETA") else r"\1 ", value), revision
     for match in _NUMBER.finditer(stem):
         candidate = match.group(0).strip("-_.")
         if any(c.isdigit() for c in candidate):

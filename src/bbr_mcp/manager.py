@@ -75,6 +75,25 @@ CREATE INDEX IF NOT EXISTS history_path ON history(path);
 # explicit "this file replaces that one" link set by Replace file.
 MANIFEST_ADDED = ("doc_number TEXT", "doc_revision TEXT", "replaces TEXT")
 
+# Tag suggestions from words in file names (one click on the page). CMX family product
+# codes also get "cmx"; approvals get "eta" / "ead".
+TAG_HINTS = {
+    "cmi": ["cmi", "cmx"], "cme": ["cme", "cmx"], "cmf": ["cmf", "cmx"], "cmo": ["cmo", "cmx"],
+    "cmm": ["cmm", "cmx"], "cmb": ["cmb", "cmx"], "cmg": ["cmg", "cmx"], "cmx": ["cmx"],
+    "eta": ["eta"], "ead": ["ead"],
+}
+
+
+def suggest_topics(path: str) -> list[str]:
+    words = re.findall(r"[a-z0-9]+", path.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower())
+    tags: list[str] = []
+    for word in words:
+        for tag in TAG_HINTS.get(word, []):
+            if tag not in tags:
+                tags.append(tag)
+    return tags
+
+
 PENDING = ("new", "changed", "retag", "old-model", "moved", "revised")
 NATIVE = (".docx", ".pptx")  # preferred over a PDF export of the same document
 PREFIX_PATTERN = re.compile(r"[^a-z0-9_-]+")
@@ -299,6 +318,24 @@ class Manager:
     def set_file_topics(self, path: str, topics: Any) -> None:
         tags = parse_topics(topics) if topics not in (None, "") else None
         self.manifest.update(path, topics_override=json.dumps(tags) if tags else None)
+
+    def set_topics_bulk(self, paths: list[str], topics: Any = None, suggested: bool = False) -> int:
+        """Tags for several files at once: the given tags, or each file's suggested tags."""
+        local = self._local_files()
+        done = 0
+        for path in paths:
+            if path not in local:
+                continue
+            if suggested:
+                tags = suggest_topics(path)
+                if not tags:
+                    continue
+                tags = list(dict.fromkeys(tags + list(local[path]["topics"] or [])))
+                self.set_file_topics(path, ", ".join(tags))
+            else:
+                self.set_file_topics(path, topics)
+            done += 1
+        return done
 
     def set_file_identity(self, path: str, doc_number: Any = None, doc_revision: Any = None) -> None:
         """Override the document number/revision read from the file name. None = from the
@@ -556,6 +593,10 @@ class Manager:
                                              "default_topics", "custom_topics", "doc_number", "doc_revision",
                                              "custom_identity")}
             row["sha256"] = info.get("sha256")
+            suggested = suggest_topics(path)
+            if suggested and not set(suggested) <= set(row["topics"] or []):
+                row["suggested_topics"] = sorted(set(suggested) | set(row["topics"] or []),
+                                                 key=lambda t: (suggested + (row["topics"] or [])).index(t))
             record, doc = info.get("record") or {}, indexed.pop(path, None)
             row.update(chunks=doc["passages"] if doc else None, model=doc["embedder"] if doc else None,
                        indexed_at=doc["indexed_at"] if doc else None, error=None,
@@ -988,6 +1029,9 @@ def create_manager_app(manager: Manager):
         return JSONResponse(hits)
 
     def set_topics(data):
+        if isinstance(data.get("paths"), list):
+            return {"changed": manager.set_topics_bulk([str(p) for p in data["paths"]], data.get("topics"),
+                                                       bool(data.get("suggested")))}
         if data.get("source") and data.get("folder"):
             manager.set_folder_topics(str(data["source"]), str(data["folder"]), data.get("topics"))
         elif data.get("path"):
