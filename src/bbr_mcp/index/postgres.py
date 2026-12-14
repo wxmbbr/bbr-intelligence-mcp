@@ -106,6 +106,15 @@ class PostgresIndex:
                  for o, page, section, text, vec in rows],
             )
 
+    def get_passages(self, doc_id: str, revision: str) -> list[tuple]:
+        """Rows (ord, page, section, text, vector) of one revision, in order."""
+        rows = self._all(
+            "SELECT ord, page, section, text, embedding::text AS v FROM passages "
+            "WHERE doc_id=%s AND revision=%s ORDER BY ord",
+            (doc_id, revision),
+        )
+        return [(r["ord"], r["page"], r["section"], r["text"], json.loads(r["v"])) for r in rows]
+
     def delete_passages(self, doc_id: str, keep_revision: str | None = None) -> None:
         with self.pool.connection() as conn:
             conn.execute("DELETE FROM passages WHERE doc_id=%s AND revision <> %s", (doc_id, keep_revision or ""))

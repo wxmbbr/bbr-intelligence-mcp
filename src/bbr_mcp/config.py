@@ -28,6 +28,12 @@ class Settings:
     s3_endpoint_url: str = ""
     s3_region: str = ""
     s3_prefix: str = "bbr-documents/"
+    # Optional explicit credentials (e.g. local MinIO); empty = the usual AWS chain (IAM role, env).
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    # Create the bucket on start when it is missing (local S3 stand-ins; in the cloud the
+    # bucket is created with its policies by the infrastructure, so leave this off there).
+    s3_create_bucket: bool = False
     # Embeddings: "openai" (or any OpenAI-compatible endpoint) or "local" (offline hashing, dev/tests only).
     embedding_provider: str = "local"
     embedding_model: str = "text-embedding-3-large"
@@ -81,6 +87,9 @@ class Settings:
         s.s3_endpoint_url = _env("BBR_S3_ENDPOINT_URL")
         s.s3_region = _env("BBR_S3_REGION")
         s.s3_prefix = _env("BBR_S3_PREFIX", "bbr-documents/")
+        s.s3_access_key = _env("BBR_S3_ACCESS_KEY_ID")
+        s.s3_secret_key = _env("BBR_S3_SECRET_ACCESS_KEY")
+        s.s3_create_bucket = _env("BBR_S3_CREATE_BUCKET").lower() in ("1", "true", "yes", "on")
         s.embedding_provider = _env("BBR_EMBEDDING_PROVIDER", "local").lower()
         s.embedding_model = _env("BBR_EMBEDDING_MODEL", "text-embedding-3-large")
         s.vision = _env("BBR_VISION", "auto").lower()

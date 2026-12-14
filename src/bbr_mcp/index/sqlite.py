@@ -107,6 +107,16 @@ class SQLiteIndex:
                     (text, section, pid, doc_id, revision),
                 )
 
+    def get_passages(self, doc_id: str, revision: str) -> list[tuple]:
+        """Rows (ord, page, section, text, vector) of one revision, in order (used by publish)."""
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT ord, page, section, text, vector FROM passages WHERE doc_id=? AND revision=? ORDER BY ord",
+                (doc_id, revision),
+            ).fetchall()
+        return [(r["ord"], r["page"], r["section"], r["text"],
+                 np.frombuffer(r["vector"], dtype=np.float32).tolist()) for r in rows]
+
     def delete_passages(self, doc_id: str, keep_revision: str | None = None) -> None:
         with self.lock, self.conn:
             for table in ("passages", "passages_fts"):

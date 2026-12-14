@@ -1,0 +1,11 @@
+.venv
+.git
+.env
+data
+tests
+.pytest_cache
+**/__pycache__
+*.egg-info
+BBR Document Manager.app
+*.command
+.source.tar.gz

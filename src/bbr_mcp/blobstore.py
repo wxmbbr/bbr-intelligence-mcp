@@ -21,6 +21,7 @@ class BlobStore(Protocol):
     def put(self, key: str, data: bytes) -> None: ...
     def get(self, key: str) -> bytes: ...
     def delete(self, key: str) -> None: ...
+    def exists(self, key: str) -> bool: ...
 
 
 class LocalBlobStore:
@@ -44,6 +45,9 @@ class LocalBlobStore:
     def delete(self, key: str) -> None:
         self._path(key).unlink(missing_ok=True)
 
+    def exists(self, key: str) -> bool:
+        return self._path(key).is_file()
+
 
 class S3BlobStore:
     """Any S3-compatible bucket: AWS S3, Huawei OBS, or Swiss/EU providers."""
@@ -59,7 +63,19 @@ class S3BlobStore:
             "s3",
             endpoint_url=settings.s3_endpoint_url or None,
             region_name=settings.s3_region or None,
+            aws_access_key_id=settings.s3_access_key or None,
+            aws_secret_access_key=settings.s3_secret_key or None,
         )
+        if settings.s3_create_bucket:
+            self.ensure_bucket()
+
+    def ensure_bucket(self) -> None:
+        from botocore.exceptions import ClientError
+
+        try:
+            self.client.head_bucket(Bucket=self.bucket)
+        except ClientError:
+            self.client.create_bucket(Bucket=self.bucket)
 
     def put(self, key: str, data: bytes) -> None:
         self.client.put_object(Bucket=self.bucket, Key=self.prefix + _check_key(key), Body=data)
@@ -69,6 +85,17 @@ class S3BlobStore:
 
     def delete(self, key: str) -> None:
         self.client.delete_object(Bucket=self.bucket, Key=self.prefix + _check_key(key))
+
+    def exists(self, key: str) -> bool:
+        from botocore.exceptions import ClientError
+
+        try:
+            self.client.head_object(Bucket=self.bucket, Key=self.prefix + _check_key(key))
+            return True
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return False
+            raise
 
 
 class NoBlobStore:
@@ -83,6 +110,9 @@ class NoBlobStore:
 
     def delete(self, key: str) -> None:
         return None
+
+    def exists(self, key: str) -> bool:
+        return False
 
 
 def make_blobstore(settings: Settings) -> BlobStore:
