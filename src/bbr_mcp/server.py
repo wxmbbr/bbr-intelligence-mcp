@@ -22,6 +22,7 @@ from .config import Settings
 from .embeddings import make_embedder
 from .index import make_index
 from .service import KnowledgeService
+from .pdfconvert import make_pdf_converter
 from .vision import make_describer
 
 LOG = logging.getLogger("bbr_mcp")
@@ -38,7 +39,7 @@ INSTRUCTIONS = (
 def build_service(settings: Settings | None = None) -> KnowledgeService:
     settings = settings or Settings.from_env()
     return KnowledgeService(settings, make_index(settings), make_blobstore(settings), make_embedder(settings),
-                            make_describer(settings))
+                            make_describer(settings), make_pdf_converter(settings))
 
 
 def _principal_from_ctx(ctx: Context) -> Principal:

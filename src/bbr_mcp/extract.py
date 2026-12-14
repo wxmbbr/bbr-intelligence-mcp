@@ -1,64 +1,77 @@
-"""Turn PDF, Word, PowerPoint, Markdown and text files (and, optionally, photos and
-drawings) into cited passages.
+"""Turn PDF, Word, PowerPoint, Markdown and text files (and photos and drawings) into
+cited passages.
 
-Each passage keeps its page number (PDF pages, or ``<!-- PAGE: n -->`` markers
-written by the BBR PDF converter into Markdown) and the nearest heading, so the
-portal can cite "file, page, section".
+Chunking is structure-aware (see ``pack_blocks``):
+
+* a passage never crosses a heading, a PDF page or a slide, so every passage keeps its
+  page / slide number and nearest heading ("file, page, section" citations);
+* inside a section, paragraphs are packed up to ``size`` characters (about 4 per token)
+  with ``overlap`` characters carried over to the next passage;
+* tables are kept whole; a table too big for one passage is split between rows and the
+  header row is repeated in every part;
+* one PowerPoint slide (with its speaker notes) is one passage whenever it fits.
+
+Word and PowerPoint are read natively (headings, tables and notes come through cleanly).
+PDFs are read with pypdf, or with the BBR PDF Converter (``pdf_markdown``) when it is
+set up; pages with almost no text (drawings, scans) go to the vision step.
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 import re
-from dataclasses import dataclass
 import zipfile
+from dataclasses import dataclass, field
 from typing import Callable, Iterator
 from xml.etree import ElementTree
 
 TEXT_EXTENSIONS = {".pdf", ".docx", ".pptx", ".md", ".txt"}
-# Photos and drawings have no text: a vision model describes them first (optional).
+# Photos and drawings have no text: a vision model describes them first.
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_EXTENSIONS = TEXT_EXTENSIONS | IMAGE_EXTENSIONS
 ALLOWED_TYPES_TEXT = "PDF, DOCX, PPTX, Markdown, TXT, PNG/JPG/WEBP"
 
-# A describer turns an image or a PDF page into Markdown:
-# (filename, data, cache_key) -> text. See vision.py.
+# A describer turns an image or a PDF page into Markdown: (filename, data, cache_key) -> text.
 Describer = Callable[..., str]
+# A PDF-to-Markdown converter: (filename, pdf bytes, cache_key) -> Markdown with
+# <!-- SOURCE_PDF_PAGE: n --> markers (n counted from 1 within the bytes given).
+PdfMarkdown = Callable[[str, bytes, str], str]
 
 PDF_MIN_CHARS = 200  # a PDF page with less text than this is treated as a drawing or scan
 PDF_MAX_VISION_PAGES = 40
-
-
-def _single_page_pdf(reader, index: int) -> bytes:
-    from pypdf import PdfWriter
-
-    writer = PdfWriter()
-    writer.add_page(reader.pages[index])
-    out = io.BytesIO()
-    writer.write(out)
-    return out.getvalue()
-
-
-def pdf_vision_pages(data: bytes, min_chars: int = PDF_MIN_CHARS) -> list[int]:
-    """1-based numbers of PDF pages with (almost) no text: drawings, photos, scans."""
-    from pypdf import PdfReader
-
-    reader = PdfReader(io.BytesIO(data))
-    return [n for n, page in enumerate(reader.pages, 1) if len((page.extract_text() or "").strip()) < min_chars]
+SPLIT_PAGES = 50     # large PDFs are processed in parts of this many pages
 
 PAGE_MARKER = re.compile(r"^\s*<!--\s*(?:SOURCE_PDF_PAGE|SOURCE_PAGE|PAGE)\s*:\s*(\d+)\s*-->\s*$", re.I)
+DOCLING_BREAK = re.compile(r"^\s*<!--\s*DOCLING_PAGE_BREAK\s*-->\s*$", re.I)
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*$")
+TABLE_LINE = re.compile(r"^\s*\|.*\|\s*$")
+TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}")
+FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.S)
 
 
 @dataclass
 class Passage:
-    page: int  # 0 when unknown
+    page: int  # page or slide number; 0 when unknown
     section: str
     text: str
 
 
+@dataclass
+class ExtractOptions:
+    size: int = 1600
+    overlap: int = 240
+    describe: Describer | None = None
+    pdf_markdown: PdfMarkdown | None = None
+    min_chars: int = PDF_MIN_CHARS
+    max_vision_pages: int = PDF_MAX_VISION_PAGES
+    split_pages: int = SPLIT_PAGES
+    progress: Callable[[str], None] = field(default=lambda message: None)
+
+
+# ---------------------------------------------------------------------------- chunking
 def chunk_text(text: str, size: int = 1600, overlap: int = 240) -> list[str]:
-    """Split text into chunks of at most ``size`` characters, ending at word boundaries."""
+    """Split plain text into chunks of at most ``size`` characters at word boundaries."""
     text = re.sub(r"[ \t]+", " ", text).strip()
     chunks: list[str] = []
     start = 0
@@ -77,130 +90,315 @@ def chunk_text(text: str, size: int = 1600, overlap: int = 240) -> list[str]:
     return chunks
 
 
-def _markdown_passages(text: str, size: int, overlap: int) -> Iterator[Passage]:
+def split_blocks(text: str) -> list[tuple[str, str]]:
+    """Paragraphs and whole tables, in order: [("para"|"table", text)]."""
+    blocks: list[tuple[str, str]] = []
+    para: list[str] = []
+    table: list[str] = []
+
+    def flush_para():
+        if para and "\n".join(para).strip():
+            blocks.append(("para", "\n".join(para).strip()))
+        para.clear()
+
+    def flush_table():
+        if table:
+            blocks.append(("table", "\n".join(table)))
+        table.clear()
+
+    for line in text.splitlines():
+        if TABLE_LINE.match(line):
+            flush_para()
+            table.append(line.rstrip())
+            continue
+        flush_table()
+        if line.strip():
+            para.append(line.rstrip())
+        else:
+            flush_para()
+    flush_para()
+    flush_table()
+    return blocks
+
+
+def _split_table(table: str, size: int) -> list[str]:
+    rows = table.splitlines()
+    header = rows[:2] if len(rows) > 1 and TABLE_RULE.match(rows[1]) else rows[:1]
+    body = rows[len(header):]
+    parts, current = [], list(header)
+    for row in body:
+        if len("\n".join(current + [row])) > size and len(current) > len(header):
+            parts.append("\n".join(current))
+            current = list(header)
+        current.append(row[:size])
+    if len(current) > len(header) or not parts:
+        parts.append("\n".join(current))
+    return parts
+
+
+def pack_blocks(text: str, size: int = 1600, overlap: int = 240) -> list[str]:
+    """Structure-aware chunks: whole paragraphs and whole tables, up to ``size`` characters,
+    carrying about ``overlap`` characters of the previous paragraph(s) into the next chunk."""
+    units: list[tuple[str, str]] = []
+    for kind, block in split_blocks(text):
+        if kind == "table":
+            units.extend(("table", t) for t in (_split_table(block, size) if len(block) > size else [block]))
+        elif len(block) > size:
+            units.extend(("para", c) for c in chunk_text(block, size, overlap))
+        else:
+            units.append(("para", block))
+    chunks: list[str] = []
+    current: list[tuple[str, str]] = []
+
+    def length(items):
+        return sum(len(t) + 2 for _, t in items)
+
+    for unit in units:
+        if current and length(current) + len(unit[1]) > size:
+            chunks.append("\n\n".join(t for _, t in current))
+            carry: list[tuple[str, str]] = []
+            for kind, piece in reversed(current):  # overlap: trailing paragraphs, never tables
+                if kind == "table" or length(carry) + len(piece) > overlap:
+                    break
+                carry.insert(0, (kind, piece))
+            if not carry and current[-1][0] == "para" and overlap:
+                tail = current[-1][1][-overlap:]
+                tail = tail[tail.find(" ") + 1:] if " " in tail else tail
+                carry = [("para", tail)] if tail and len(tail) + len(unit[1]) <= size else []
+            current = carry if length(carry) + len(unit[1]) <= size else []
+        current.append(unit)
+    if current:
+        chunks.append("\n\n".join(t for _, t in current))
+    return [c.strip() for c in chunks if c.strip()]
+
+
+def _markdown_passages(text: str, size: int, overlap: int, page_offset: int = 0) -> Iterator[Passage]:
+    """Sections split at headings and page markers; chunks packed inside each section."""
+    text = FRONT_MATTER.sub("", text.lstrip("﻿"), count=1)
     page, section, block = 0, "", []
+    docling_pages = 1 if any(DOCLING_BREAK.match(line) for line in text.splitlines()) else 0
+    if docling_pages:
+        page = 1 + page_offset
 
     def flush() -> Iterator[Passage]:
         body = "\n".join(block).strip()
         if not any(line.strip() and not HEADING.match(line) for line in block):
             return  # headings alone are not evidence
-        for piece in chunk_text(body, size, overlap):
+        for piece in pack_blocks(body, size, overlap):
             yield Passage(page, section, piece)
 
     for line in text.splitlines():
         marker = PAGE_MARKER.match(line)
-        if marker:
+        if marker or DOCLING_BREAK.match(line):
             yield from flush()
             block = []
-            page = int(marker.group(1))
+            page = int(marker.group(1)) + page_offset if marker else page + 1
             continue
         heading = HEADING.match(line)
         if heading:
             yield from flush()
             block = []
-            section = heading.group(2).strip()[:240]
+            section = heading.group(2).strip().strip("*_ ")[:240]
         block.append(line)
     yield from flush()
 
 
+# ---------------------------------------------------------------------------- PowerPoint
 A_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 SLIDE_NAME = re.compile(r"^ppt/(slides|notesSlides)/(?:slide|notesSlide)(\d+)\.xml$")
 
 
+def _cell_text(cell) -> str:
+    return " ".join("".join(t.text or "" for t in p.iter(f"{A_NS}t")).strip()
+                    for p in cell.iter(f"{A_NS}p")).strip().replace("|", "/")
+
+
+def _slide_lines(element, lines: list[str]) -> None:
+    """Text of a slide in reading order; tables become Markdown tables."""
+    for child in element:
+        if child.tag == f"{A_NS}tbl":
+            rows = [[_cell_text(c) for c in tr.iter(f"{A_NS}tc")] for tr in child.iter(f"{A_NS}tr")]
+            rows = [r for r in rows if any(r)]
+            if rows:
+                lines.append("")
+                lines.append("| " + " | ".join(rows[0]) + " |")
+                lines.append("|" + "---|" * len(rows[0]))
+                lines.extend("| " + " | ".join(r) + " |" for r in rows[1:])
+                lines.append("")
+        elif child.tag == f"{A_NS}p":
+            line = "".join(t.text or "" for t in child.iter(f"{A_NS}t")).strip()
+            if line and not line.isdigit():  # skip slide-number placeholders
+                lines.append(line)
+        else:
+            _slide_lines(child, lines)
+
+
 def _pptx_passages(data: bytes, size: int, overlap: int) -> list[Passage]:
-    """One block per slide (slide text plus speaker notes); the slide number is the page."""
-    slides: dict[int, list[str]] = {}
+    """One passage per slide (slide text, tables and speaker notes) whenever it fits;
+    the slide number is the page."""
+    slides: dict[int, dict[str, list[str]]] = {}
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for name in archive.namelist():
             match = SLIDE_NAME.match(name)
             if not match:
                 continue
-            root = ElementTree.fromstring(archive.read(name))
-            paragraphs = []
-            for para in root.iter(f"{A_NS}p"):
-                line = "".join(t.text or "" for t in para.iter(f"{A_NS}t")).strip()
-                if line and not line.isdigit():  # skip slide-number placeholders
-                    paragraphs.append(line)
-            if paragraphs:
-                prefix = ["Notes:"] if match.group(1) == "notesSlides" else []
-                slides.setdefault(int(match.group(2)), []).extend(prefix + paragraphs)
+            lines: list[str] = []
+            _slide_lines(ElementTree.fromstring(archive.read(name)), lines)
+            if any(line.strip() for line in lines):
+                slides.setdefault(int(match.group(2)), {})[match.group(1)] = lines
     passages = []
     for number in sorted(slides):
-        lines = slides[number]
-        title = lines[0][:240] if lines[0] != "Notes:" else ""
-        passages.extend(Passage(number, title, piece) for piece in chunk_text("\n".join(lines), size, overlap))
+        body = slides[number].get("slides", [])
+        notes = slides[number].get("notesSlides", [])
+        title = next((line for line in body if line.strip()), "")[:240]
+        text = "\n".join(body) + ("\n\nSpeaker notes:\n" + "\n".join(notes) if notes else "")
+        passages.extend(Passage(number, title, piece) for piece in pack_blocks(text, size, overlap))
     return passages
 
 
+# ---------------------------------------------------------------------------- Word
+def docx_markdown(data: bytes) -> str:
+    """Word document as Markdown in reading order: headings, paragraphs, tables."""
+    from docx import Document
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    doc = Document(io.BytesIO(data))
+    out: list[str] = []
+    for child in doc.element.body.iterchildren():
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            para = Paragraph(child, doc)
+            text = para.text.strip()
+            if not text:
+                continue
+            style = (para.style.name if para.style is not None else "").lower()
+            level = re.search(r"heading\s*(\d)", style)
+            if level or style == "title":
+                out.append(f"\n{'#' * (int(level.group(1)) if level else 1)} {text}\n")
+            else:
+                out.append(text + "\n")
+        elif tag == "tbl":
+            rows = []
+            for row in Table(child, doc).rows:
+                cells, seen = [], set()
+                for cell in row.cells:  # merged cells repeat: keep each once
+                    if id(cell._tc) in seen:
+                        continue
+                    seen.add(id(cell._tc))
+                    cells.append(cell.text.strip().replace("\n", " ").replace("|", "/"))
+                if any(cells):
+                    rows.append(cells)
+            if rows:
+                out.append("")
+                out.append("| " + " | ".join(rows[0]) + " |")
+                out.append("|" + "---|" * len(rows[0]))
+                out.extend("| " + " | ".join(r) + " |" for r in rows[1:])
+                out.append("")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------- PDF
+def _pdf_part(reader, start: int, end: int) -> bytes:
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for index in range(start, end):
+        writer.add_page(reader.pages[index])
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def _pages_from_markdown(markdown: str, offset: int) -> dict[int, str]:
+    pages: dict[int, list[str]] = {}
+    page = offset + 1
+    markdown = FRONT_MATTER.sub("", markdown, count=1)
+    for line in markdown.splitlines():
+        marker = PAGE_MARKER.match(line)
+        if marker:
+            page = int(marker.group(1)) + offset
+            continue
+        if DOCLING_BREAK.match(line):
+            page += 1
+            continue
+        pages.setdefault(page, []).append(line)
+    return {n: "\n".join(lines).strip() for n, lines in pages.items()}
+
+
+def pdf_page_texts(filename: str, data: bytes, opts: ExtractOptions) -> dict[int, str]:
+    """Text of every page (1-based). Large PDFs are processed in parts of
+    ``opts.split_pages`` pages; page numbers always refer to the original file."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    total = len(reader.pages)
+    texts = {n: "" for n in range(1, total + 1)}
+    if opts.pdf_markdown is None:
+        for n, page in enumerate(reader.pages, 1):
+            texts[n] = page.extract_text() or ""
+        return texts
+    sha = hashlib.sha256(data).hexdigest()
+    step = max(1, opts.split_pages)
+    parts = range(0, total, step)
+    for index, start in enumerate(parts, 1):
+        end = min(total, start + step)
+        if len(parts) > 1:
+            opts.progress(f"part {index} of {len(parts)} (pages {start + 1}-{end})")
+        part = data if len(parts) == 1 else _pdf_part(reader, start, end)
+        try:
+            markdown = opts.pdf_markdown(filename, part, f"{sha}-{start + 1}-{end}")
+            for n, text in _pages_from_markdown(markdown, start).items():
+                if start < n <= end:
+                    texts[n] = text
+        except Exception:  # converter refused (e.g. drawings only): fall back to pypdf
+            for n in range(start + 1, end + 1):
+                texts[n] = reader.pages[n - 1].extract_text() or ""
+    return texts
+
+
+def pdf_vision_pages(texts: dict[int, str], opts: ExtractOptions) -> list[int]:
+    """Pages with (almost) no text -- drawings, photos, scans -- up to the per-file limit."""
+    low = [n for n in sorted(texts) if len(re.sub(r"<!--.*?-->|\s", "", texts[n])) < opts.min_chars]
+    return low[: opts.max_vision_pages]
+
+
+def _pdf_passages(filename: str, data: bytes, opts: ExtractOptions) -> list[Passage]:
+    texts = pdf_page_texts(filename, data, opts)
+    if opts.describe is not None:
+        from pypdf import PdfReader
+
+        reader = None
+        sha = hashlib.sha256(data).hexdigest()
+        for n in pdf_vision_pages(texts, opts):
+            reader = reader or PdfReader(io.BytesIO(data))
+            opts.progress(f"describing page {n}")
+            description = opts.describe(f"{filename} (page {n})", _pdf_part(reader, n - 1, n), f"{sha}-p{n}")
+            texts[n] = (texts[n].strip() + "\n\n" if texts[n].strip() else "") + description
+    markdown = "\n".join(f"<!-- PAGE: {n} -->\n{texts[n]}" for n in sorted(texts))
+    return list(_markdown_passages(markdown, opts.size, opts.overlap))
+
+
+# ---------------------------------------------------------------------------- entry point
 def is_image(filename: str) -> bool:
     return ("." + filename.rsplit(".", 1)[-1].lower()) in IMAGE_EXTENSIONS
 
 
-def _pdf_passages(filename: str, data: bytes, size: int, overlap: int, describe: Describer | None,
-                  min_chars: int, max_vision_pages: int) -> list[Passage]:
-    """Text pages are read directly. With ``describe``, pages with (almost) no text --
-    drawings, photos, scans -- are described by the vision model, page by page."""
-    import hashlib
-
-    from pypdf import PdfReader
-
-    reader = PdfReader(io.BytesIO(data))
-    sha = hashlib.sha256(data).hexdigest()
-    passages: list[Passage] = []
-    described = 0
-    for number, page in enumerate(reader.pages, 1):
-        text = page.extract_text() or ""
-        if describe is not None and len(text.strip()) < min_chars and described < max_vision_pages:
-            described += 1
-            page_pdf = _single_page_pdf(reader, number - 1)
-            name = f"{filename} (page {number})"
-            description = describe(name, page_pdf, f"{sha}-p{number}")
-            body = (text.strip() + "\n\n" if text.strip() else "") + description
-            passages.extend(Passage(number, p.section, p.text) for p in _markdown_passages(body, size, overlap))
-            continue
-        passages.extend(Passage(number, "", piece) for piece in chunk_text(text, size, overlap))
-    return passages
-
-
 def extract_passages(filename: str, data: bytes, size: int = 1600, overlap: int = 240,
-                     describe: Describer | None = None, min_chars: int = PDF_MIN_CHARS,
-                     max_vision_pages: int = PDF_MAX_VISION_PAGES) -> list[Passage]:
-    """Passages for one file. ``describe`` (optional) handles pictures, and PDF pages that
-    have no text layer."""
+                     describe: Describer | None = None, options: ExtractOptions | None = None) -> list[Passage]:
+    """Passages for one file. ``describe`` handles pictures and PDF pages without text."""
+    opts = options or ExtractOptions(size=size, overlap=overlap, describe=describe)
     suffix = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if suffix not in ALLOWED_EXTENSIONS:
         raise ValueError(f"Allowed types: {ALLOWED_TYPES_TEXT}")
     if suffix in IMAGE_EXTENSIONS:
-        if describe is None:
-            raise ValueError("Photos and drawings need the vision step (set BBR_VISION_MODEL)")
-        return list(_markdown_passages(describe(filename, data), size, overlap))
+        if opts.describe is None:
+            raise ValueError("Photos and drawings need picture description (an OpenAI key, BBR_VISION not off)")
+        return list(_markdown_passages(opts.describe(filename, data), opts.size, opts.overlap))
     if suffix in {".md", ".txt"}:
-        text = data.decode("utf-8-sig", errors="replace")
-        return list(_markdown_passages(text, size, overlap))
+        return list(_markdown_passages(data.decode("utf-8-sig", errors="replace"), opts.size, opts.overlap))
     if suffix == ".pptx":
-        return _pptx_passages(data, size, overlap)
-    if suffix == ".pdf":
-        return _pdf_passages(filename, data, size, overlap, describe, min_chars, max_vision_pages)
-    from docx import Document
-
-    doc = Document(io.BytesIO(data))
-    passages: list[Passage] = []
-    section, block = "", []
-
-    def flush() -> None:
-        body = "\n".join(block).strip()
-        passages.extend(Passage(0, section, p) for p in chunk_text(body, size, overlap) if body)
-
-    for paragraph in doc.paragraphs:
-        if not paragraph.text.strip():
-            continue
-        if (paragraph.style is not None and paragraph.style.name or "").lower().startswith("heading"):
-            flush()
-            block = []
-            section = paragraph.text.strip()[:240]
-        block.append(paragraph.text)
-    flush()
-    for table in doc.tables:
-        rows = [" | ".join(cell.text.strip() for cell in row.cells) for row in table.rows]
-        passages.extend(Passage(0, "Table", p) for p in chunk_text("\n".join(rows), size, overlap))
-    return passages
+        return _pptx_passages(data, opts.size, opts.overlap)
+    if suffix == ".docx":
+        return list(_markdown_passages(docx_markdown(data), opts.size, opts.overlap))
+    return _pdf_passages(filename, data, opts)

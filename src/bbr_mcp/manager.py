@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS files (
 """
 
 PENDING = ("new", "changed", "retag", "old-model")
+NATIVE = (".docx", ".pptx")  # preferred over a PDF export of the same document
 PREFIX_PATTERN = re.compile(r"[^a-z0-9_-]+")
 
 
@@ -278,8 +279,11 @@ class Manager:
         model = self.service.embedder.name
         vision = self.service.vision_on
         indexed = {d["path"]: d for d in self.service.index.list_documents() if d["company"] == self.company}
+        local = self._local_files()
+        # "Manual.pdf" next to "Manual.docx": index the source file only (no duplicates)
+        natives = {p.rsplit(".", 1)[0].lower(): p for p in local if p.lower().endswith(NATIVE)}
         rows = []
-        for path, info in self._local_files().items():
+        for path, info in local.items():
             row = {k: info.get(k) for k in ("path", "folder", "source", "size", "modified", "topics",
                                              "default_topics", "custom_topics")}
             record, doc = info.get("record") or {}, indexed.pop(path, None)
@@ -292,6 +296,10 @@ class Manager:
                 row.update(status="failed", error=record["error"])
             elif is_image(path) and not vision and not doc:
                 row.update(status="needs-vision", error="Switch on picture description to index photos and drawings")
+            elif not doc and path.lower().endswith(".pdf") and path.rsplit(".", 1)[0].lower() in natives:
+                twin = natives[path.rsplit(".", 1)[0].lower()]
+                row.update(status="duplicate", twin=twin,
+                           error=f"Skipped: the source file {twin.rsplit('/', 1)[-1]} is indexed instead")
             elif not doc:
                 row["status"] = "new"
             elif doc["sha256"] != info["sha256"]:
@@ -354,6 +362,12 @@ class Manager:
             "model_mismatch": any(m != embedder.name for m in models),
             "chunk_size": settings.chunk_size,
             "chunk_overlap": settings.chunk_overlap,
+            "chunk_tokens": settings.chunk_size // 4,
+            "overlap_pct": round(100 * settings.chunk_overlap / settings.chunk_size),
+            "pdf_reader": self.service.reader_for("x.pdf"),
+            "pdf_converter_error": getattr(settings, "pdf_converter_error", ""),
+            "split_pages": settings.split_pages,
+            "max_file_mb": settings.max_upload_mb,
             "sources": sources,
             "counts": counts,
             "files": rows,
@@ -427,6 +441,7 @@ class Manager:
                         "errors": [], "started_at": utcnow(), "finished_at": None,
                         "_vision_calls0": getattr(describer, "calls", 0),
                         "_vision_cost0": (describer.cost_so_far() or 0.0) if hasattr(describer, "cost_so_far") else 0.0}
+        self.service.progress = lambda message: self.job.__setitem__("detail", message)
         threading.Thread(target=self._run, args=(items, step), daemon=True).start()
         return self.job_status()
 
@@ -468,6 +483,7 @@ class Manager:
                 job["state"] = "cancelled"
                 break
             job["current"] = item if isinstance(item, str) else item.get("path")
+            job["detail"] = None
             try:
                 _, result = step(item)
                 status = result["status"]
@@ -481,7 +497,7 @@ class Manager:
             job["state"] = "finished"
         price = self.price()
         job["cost_usd"] = round(job["tokens"] / 1e6 * price, 4) if price is not None else None
-        job["current"] = None
+        job["current"] = job["detail"] = None
         job["finished_at"] = utcnow()
 
     def wait(self, timeout: float = 30) -> dict[str, Any] | None:
@@ -617,9 +633,12 @@ def run_manager(folders: list[str], host: str = "127.0.0.1", port: int = 8100, c
     settings = Settings.from_env()
     if not os.environ.get("BBR_BLOB_BACKEND"):
         settings.blob_backend = "none"  # your folders are the master copy: keep no second copy
+    # Files are read locally, not uploaded: allow large files (they are processed in parts).
+    settings.max_upload_mb = int(os.environ.get("BBR_MAX_FILE_MB", "500"))
     manager = Manager(build_service(settings), folders, company)
     vision = manager.service.settings.vision_model if manager.service.vision_on else "off"
     print(f"BBR document manager\n  sources: {', '.join(s['path'] for s in manager.sources()) or 'none yet'}\n"
-          f"  model {manager.service.embedder.name}, pictures: {vision}\n"
+          f"  model {manager.service.embedder.name}, pictures: {vision}, "
+          f"PDFs: {manager.service.reader_for('x.pdf')}\n"
           f"  index {manager.data_dir}\n  open http://{host}:{port}")
     uvicorn.run(create_manager_app(manager), host=host, port=port, log_level="warning")

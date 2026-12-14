@@ -13,8 +13,8 @@ from .auth import ANY_COMPANY, AuthError, Principal, allowed_topic, normalize_co
 from .blobstore import BlobStore
 from .config import Settings
 from .embeddings import Embedder
-from .extract import (ALLOWED_EXTENSIONS, ALLOWED_TYPES_TEXT, Describer, extract_passages, is_image,
-                      pdf_vision_pages)
+from .extract import (ALLOWED_EXTENSIONS, ALLOWED_TYPES_TEXT, Describer, ExtractOptions, extract_passages,
+                      is_image, pdf_page_texts, pdf_vision_pages)
 from .index.base import IndexStore
 from .ranking import fuse_and_rerank, parse_topics
 
@@ -62,12 +62,14 @@ def estimate_tokens(text: str) -> int:
 
 class KnowledgeService:
     def __init__(self, settings: Settings, index: IndexStore, blobs: BlobStore, embedder: Embedder,
-                 describer: Describer | None = None):
+                 describer: Describer | None = None, pdf_converter=None):
         self.settings = settings
         self.index = index
         self.blobs = blobs
         self.embedder = embedder
         self.describer = describer
+        self.pdf_converter = pdf_converter  # optional BBR PDF Converter bridge (pdfconvert.py)
+        self.progress = None  # optional callback(str) for long extractions (the manager's job line)
 
     # ------------------------------------------------------------------ collection
     def collection_models(self, exclude: str | None = None) -> dict[str, int]:
@@ -89,10 +91,18 @@ class KnowledgeService:
     def vision_on(self) -> bool:
         return self.describer is not None and getattr(self.describer, "enabled", True)
 
+    def options(self, describe: bool = True, progress=None) -> ExtractOptions:
+        s = self.settings
+        opts = ExtractOptions(size=s.chunk_size, overlap=s.chunk_overlap,
+                              describe=self.describer if describe and self.vision_on else None,
+                              pdf_markdown=self.pdf_converter, min_chars=s.vision_pdf_min_chars,
+                              max_vision_pages=s.vision_max_pages, split_pages=s.split_pages)
+        if progress is not None:
+            opts.progress = progress
+        return opts
+
     def extract(self, path: str, data: bytes, describe: bool = True) -> list:
-        return extract_passages(path, data, self.settings.chunk_size, self.settings.chunk_overlap,
-                                self.describer if describe and self.vision_on else None,
-                                self.settings.vision_pdf_min_chars, self.settings.vision_max_pages)
+        return extract_passages(path, data, options=self.options(describe, self.progress))
 
     def preview(self, path: str, data: bytes, describe: bool = False) -> dict[str, Any]:
         """Chunks a file would produce, without embedding anything. Pictures and PDF pages
@@ -100,13 +110,17 @@ class KnowledgeService:
         ``describe`` is true; otherwise the preview says which pages need it."""
         path = normalize_path(path)
         vision_pages: list[int] = []
+        pages = None
         if is_image(path):
             if not describe or not self.vision_on:
                 return {"passages": [], "tokens": 0, "model": self.embedder.name, "described": False,
-                        "vision_needed": [1], "vision_on": self.vision_on}
+                        "vision_needed": [1], "vision_on": self.vision_on, "pages": None,
+                        "reader": "vision model"}
         elif path.lower().endswith(".pdf"):
-            vision_pages = pdf_vision_pages(data, self.settings.vision_pdf_min_chars)
-            vision_pages = vision_pages[: self.settings.vision_max_pages]
+            opts = self.options(describe=False)
+            texts = pdf_page_texts(path, data, opts)  # converter results are cached
+            pages = len(texts)
+            vision_pages = pdf_vision_pages(texts, opts)
         passages = self.extract(path, data, describe=describe)
         tokens = sum(estimate_tokens(p.text) for p in passages)
         return {
@@ -117,7 +131,17 @@ class KnowledgeService:
             "described": describe and self.vision_on and (is_image(path) or bool(vision_pages)),
             "vision_needed": [] if describe and self.vision_on else vision_pages,
             "vision_on": self.vision_on,
+            "pages": pages,
+            "parts": -(-pages // self.settings.split_pages) if pages and self.pdf_converter else 1,
+            "reader": self.reader_for(path),
         }
+
+    def reader_for(self, path: str) -> str:
+        suffix = path.rsplit(".", 1)[-1].lower()
+        if suffix == "pdf":
+            return self.pdf_converter.label if self.pdf_converter is not None else "pypdf (built in)"
+        return {"docx": "Word (native)", "pptx": "PowerPoint (native, 1 slide = 1 passage)"}.get(
+            suffix, "vision model" if is_image(path) else "text")
 
     # ------------------------------------------------------------------ visibility
     def visible_documents(self, principal: Principal, topic: str | None = None) -> list[dict[str, Any]]:

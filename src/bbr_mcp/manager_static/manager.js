@@ -12,6 +12,7 @@ const STATUS = {
   "needs-vision": ["Needs vision", "Switch on picture description to index photos and drawings"],
   missing: ["Not in folder", "In the index, but the file is no longer in any source folder"],
   imported: ["Imported", "Text imported from an OpenAI vector store"],
+  duplicate: ["Source preferred", "A Word or PowerPoint file with the same name is indexed instead of this PDF"],
 };
 
 let state = null;
@@ -62,14 +63,19 @@ function renderHeader() {
   $("badges").replaceChildren(
     el("span", { class: "badge", title: "Embedding model and size of this collection" }, "Model ", el("b", { text: state.model })),
     el("span", { class: "badge", title: state.data_dir }, "Company ", el("b", { text: state.company }), " · region ", el("b", { text: state.region })),
-    el("span", { class: "badge", title: "Chunk size and overlap in characters (about 4 characters per token)" },
-      "Chunks ", el("b", { text: `${state.chunk_size}/${state.chunk_overlap}` })),
+    el("span", { class: "badge", title: `Passages of up to ${state.chunk_size} characters with ${state.chunk_overlap} characters overlap, split at headings, pages and slides; tables kept whole` },
+      "Chunks ", el("b", { text: `≈${state.chunk_tokens} tokens · ${state.overlap_pct}% overlap` })),
+    el("span", { class: "badge", title: `Large PDFs are processed in parts of ${state.split_pages} pages; page numbers are kept` },
+      "PDFs ", el("b", { text: state.pdf_reader })),
   );
   renderVision();
   const alerts = [];
   if (state.offline_model) {
     alerts.push(el("div", { class: "alert info" },
       "Offline test embeddings are active. For real search quality set BBR_EMBEDDING_PROVIDER=openai and OPENAI_API_KEY in .env, then restart."));
+  }
+  if (state.pdf_converter_error) {
+    alerts.push(el("div", { class: "alert warn", text: `PDF converter not used: ${state.pdf_converter_error} PDFs are read with pypdf.` }));
   }
   if (state.model_mismatch) {
     const others = Object.entries(state.collection_models).filter(([m]) => m !== state.model)
@@ -153,7 +159,7 @@ function renderRows() {
     const tags = el("div", {}, ...(f.topics || []).map((t) => el("span", { class: "tag" + (f.custom_topics ? " custom" : ""), text: t })));
     if (!(f.topics || []).length) tags.append(el("span", { class: "muted small", text: "no tag (file at top level)" }));
     const status = el("div", {}, el("span", { class: `status s-${f.status}`, title: STATUS[f.status][1], text: STATUS[f.status][0] }));
-    if (f.error) status.append(el("div", { class: "err", text: f.error }));
+    if (f.error) status.append(el("div", { class: f.status === "duplicate" ? "muted small" : "err", text: f.error }));
     const actions = el("td", { class: "row-actions" });
     if (!["missing", "imported", "needs-vision"].includes(f.status)) {
       actions.append(
@@ -250,7 +256,7 @@ function renderJob(job) {
   if (job.failed) parts.push(`${job.failed} failed`);
   if (job.tokens) parts.push(`≈${job.tokens.toLocaleString()} tokens` + (job.cost_usd != null ? ` (${money(job.cost_usd)})` : ""));
   if (job.vision_calls) parts.push(`${job.vision_calls} picture(s) described` + (job.vision_cost_usd != null ? ` (about ${money(job.vision_cost_usd)})` : ""));
-  if (job.current) parts.push(`now: ${job.current}`);
+  if (job.current) parts.push(`now: ${job.current}` + (job.detail ? ` (${job.detail})` : ""));
   $("job-text").textContent = parts.join(" · ");
   $("job-bar").style.width = `${job.total ? (100 * job.done) / job.total : 100}%`;
   $("btn-cancel").classList.toggle("hidden", job.state !== "running");
@@ -334,6 +340,7 @@ async function openPreview(f, describe = false) {
   try {
     const p = await api(`/api/preview?path=${encodeURIComponent(f.path)}${describe ? "&describe=1" : ""}`);
     const info = el("dl", { class: "kv" },
+      el("dt", { text: "Read with" }), el("dd", { text: p.reader + (p.pages ? ` · ${p.pages} pages` : "") + (p.parts > 1 ? ` · processed in ${p.parts} parts` : "") }),
       el("dt", { text: "Chunks" }), el("dd", { text: String(p.passages.length) }),
       el("dt", { text: "Tokens (approx.)" }), el("dd", { text: p.tokens.toLocaleString() }),
       el("dt", { text: "Embedding cost" }), el("dd", { text: `${money(p.cost_usd, 4)} with ${p.model}` }),

@@ -47,8 +47,14 @@ class Settings:
     # Hosts allowed to call the MCP endpoint (DNS-rebinding protection). Empty: localhost only.
     public_hosts: list[str] = field(default_factory=list)
     max_upload_mb: int = 50
-    chunk_size: int = 1600
-    chunk_overlap: int = 240
+    # Chunks in characters (about 4 per token): 2800/320 is about 700 tokens with ~11% overlap.
+    chunk_size: int = 2800
+    chunk_overlap: int = 320
+    # Optional BBR PDF Converter folder (PyMuPDF4LLM / Docling / OCR); empty = pypdf.
+    pdf_converter: str = ""
+    pdf_converter_engine: str = "fast"
+    # Large PDFs are processed in parts of this many pages (page numbers are kept).
+    split_pages: int = 50
     # Network-wide documents (all member companies may read them) use this company slug.
     shared_company: str = "network"
 
@@ -78,6 +84,9 @@ class Settings:
         if _env("RENDER_EXTERNAL_HOSTNAME"):
             s.public_hosts.append(_env("RENDER_EXTERNAL_HOSTNAME"))
         s.max_upload_mb = int(_env("BBR_MAX_UPLOAD_MB", "50"))
-        s.chunk_size = max(400, min(5000, int(_env("BBR_CHUNK_SIZE", "1600"))))
-        s.chunk_overlap = max(0, min(s.chunk_size // 3, int(_env("BBR_CHUNK_OVERLAP", "240"))))
+        s.chunk_size = max(400, min(5000, int(_env("BBR_CHUNK_SIZE", "2800"))))
+        s.chunk_overlap = max(0, min(s.chunk_size // 3, int(_env("BBR_CHUNK_OVERLAP", "320"))))
+        s.pdf_converter = _env("BBR_PDF_CONVERTER")
+        s.pdf_converter_engine = _env("BBR_PDF_CONVERTER_ENGINE", "fast").lower()
+        s.split_pages = max(5, int(_env("BBR_SPLIT_PAGES", "50")))
         return s

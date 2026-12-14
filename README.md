@@ -37,7 +37,7 @@ bbr-mcp create-key --user portal --company '*' --role service --label "BBR porta
 # add documents: the first folder level is the topic
 bbr-mcp ingest "$HOME/BBR Documents/cmi/CMI manual.pdf" --path "cmi/CMI manual.pdf" --topics cmi,cmx
 bbr-mcp serve                   # http://127.0.0.1:8000/mcp
-pytest -q                       # 35 tests (37 with a test Postgres, see below)
+pytest -q                       # 42 tests (44 with a test Postgres, see below)
 ```
 
 The `local` embedding provider works offline and is fine for trying things out. For real
@@ -99,10 +99,35 @@ so searches never see a half-indexed document.
 A page on your own computer to see and manage what is in the index: which files are
 new, changed, indexed or failed, their topic tags, and the chunks each file becomes.
 
+**Start it:** double-click **`BBR Document Manager.command`** in Finder. The first start
+creates `.venv`, installs everything and creates `.env` (add your `OPENAI_API_KEY` there);
+then it opens http://127.0.0.1:8100. Close the Terminal window to stop. For a Terminal
+shortcut, add this line to `~/.zshrc`:
+
 ```bash
-set -a; source .env; set +a            # BBR_EMBEDDING_PROVIDER=openai + OPENAI_API_KEY for real use
-bbr-mcp manager "$HOME/BBR Documents"   # open http://127.0.0.1:8100 and add more folders there
+alias bbrdocs='"$HOME/Homedevelopment/BBR_Intelligence_Platform/bbr-intelligence-mcp/BBR Document Manager.command"'
 ```
+
+Or by hand: `set -a; source .env; set +a; bbr-mcp manager "$HOME/BBR Documents"`.
+
+**How documents are cut into passages (best practice built in):**
+
+* about 700 tokens per passage (`BBR_CHUNK_SIZE=2800` characters) with about 11% overlap
+  (`BBR_CHUNK_OVERLAP=320`);
+* a passage never crosses a heading, PDF page or slide, so every answer can cite
+  file, page and section; tables are never cut mid-row (large tables are split between
+  rows with the header row repeated);
+* Word and PowerPoint are read natively (headings, tables, speaker notes); one slide is
+  one passage when it fits. If `Manual.pdf` sits next to `Manual.docx`/`.pptx`, only the
+  source file is indexed (status *Source preferred*); keep PDFs for scans, drawings and
+  signed final versions;
+* PDFs are read with the **BBR PDF Converter** when `BBR_PDF_CONVERTER` points to it
+  (PyMuPDF4LLM by default for exact page numbers; `BBR_PDF_CONVERTER_ENGINE=auto|docling|ocr`
+  for its other engines; Docling page numbers are approximate), otherwise with pypdf.
+  The converter runs with its own `.venv`; results are cached in `BBR_DATA_DIR/converted`;
+* large PDFs are processed in parts of `BBR_SPLIT_PAGES=50` pages, with the original page
+  numbers kept; the job line shows "part 2 of 6". Files up to `BBR_MAX_FILE_MB=500`.
+
 
 * **Several source folders, read in place.** Add any folders on your computer (on the page,
   or as extra arguments). Nothing is copied: the manager reads the files where they are and
@@ -186,6 +211,7 @@ src/bbr_mcp/
   vision.py      photos, drawings, PDF pages without text -> text via a vision model
   openai_import.py  import parsed text from OpenAI vector stores
   manager.py     local document manager page (bbr-mcp manager) + its manifest
+  pdfconvert.py  bridge to the local BBR PDF Converter (own .venv, cached results)
   manager_static/ the page itself (HTML, CSS, JS; no build step)
   embeddings.py  OpenAI-compatible or offline embeddings
   blobstore.py   originals: local folder or S3-compatible bucket
