@@ -47,8 +47,35 @@ def now() -> str:
 
 
 def public_document(doc: dict[str, Any]) -> dict[str, Any]:
-    return {k: doc[k] for k in ("doc_id", "company", "path", "topics", "region", "size",
-                                "passages", "indexed_at", "sha256")}
+    out = {k: doc[k] for k in ("doc_id", "company", "path", "topics", "region", "size",
+                               "passages", "indexed_at", "sha256")}
+    out["document_number"] = doc.get("doc_number") or None
+    out["document_revision"] = doc.get("doc_revision") or None
+    return out
+
+
+_REV = re.compile(r"(?:^|[\s_.(\-])(?:rev(?:ision)?[\s_.\-]{0,2}([a-z]{1,2}\d{0,2}|\d{1,3})|[rv](\d{1,3}))"
+                  r"(?=$|[\s_.)\-])", re.IGNORECASE)
+_NUMBER = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,}(?:[-_.][A-Z0-9]+)+(?![A-Za-z0-9])")
+
+
+def parse_document_id(filename: str) -> tuple[str | None, str | None]:
+    """Document number and revision from a file name, when it follows a usual pattern:
+    ``BBR-CMI-TD-001_Rev C.pdf`` -> ("BBR-CMI-TD-001", "C"); ``PT-2025-014 R03.docx`` ->
+    ("PT-2025-014", "03"). Either part is None when not found (set it on the page)."""
+    stem = filename.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    revision = None
+    rev = _REV.search(stem)
+    if rev:
+        revision = (rev.group(1) or rev.group(2)).upper()
+        stem = stem[:rev.start()] + " " + stem[rev.end():]
+    number = None
+    for match in _NUMBER.finditer(stem):
+        candidate = match.group(0).strip("-_.")
+        if any(c.isdigit() for c in candidate):
+            number = candidate
+            break
+    return number, revision
 
 
 class ModelMismatch(ValueError):
@@ -241,6 +268,8 @@ class KnowledgeService:
                 "score": round(hit["score"], 5),
                 "distance": hit.get("distance"),
                 "doc_id": hit["doc_id"],
+                "document_number": hit.get("doc_number") or None,
+                "document_revision": hit.get("doc_revision") or None,
             })
         return results
 
@@ -263,10 +292,14 @@ class KnowledgeService:
         return target
 
     def ingest(self, principal: Principal, path: str, data: bytes, topics: Any = None,
-               company: str | None = None, force: bool = False) -> dict[str, Any]:
-        """Store the original, index it, and publish it atomically. Re-uploads replace.
+               company: str | None = None, force: bool = False,
+               doc_number: str | None = None, doc_revision: str | None = None) -> dict[str, Any]:
+        """Store the original, index it, and publish it atomically. Re-uploads replace:
+        the new passages become searchable in one step and the old ones are deleted.
 
-        ``force`` re-extracts and re-embeds even when the file is unchanged."""
+        ``force`` re-extracts and re-embeds even when the file is unchanged.
+        ``doc_number``/``doc_revision``: the document's own number and revision, returned
+        with every search hit (None = taken from the file name when it has one)."""
         target = self._target_company(principal, company)
         path = normalize_path(path)
         topic_list = parse_topics(topics)
@@ -277,11 +310,16 @@ class KnowledgeService:
             raise ValueError(f"File is larger than {self.settings.max_upload_mb} MB")
         sha = hashlib.sha256(data).hexdigest()
         doc_id = document_id(target, path)
+        parsed = parse_document_id(path)
+        number = (doc_number if doc_number is not None else parsed[0]) or None
+        doc_rev = (doc_revision if doc_revision is not None else parsed[1]) or None
         previous = self.index.get_document(doc_id)
         if previous and not force and previous["sha256"] == sha and previous["embedder"] == self.embedder.name:
-            if previous["topics"] == topic_list:
+            if previous["topics"] == topic_list and previous.get("doc_number") == number \
+                    and previous.get("doc_revision") == doc_rev:
                 return {"status": "unchanged", "document": public_document(previous)}
-            previous["topics"] = topic_list  # tags live on the document: no re-embedding
+            # tags, number and revision live on the document: no re-embedding
+            previous.update(topics=topic_list, doc_number=number, doc_revision=doc_rev)
             self.index.save_document(previous)
             return {"status": "retagged", "document": public_document(previous)}
 
@@ -301,6 +339,7 @@ class KnowledgeService:
                 "region": self.settings.data_region, "sha256": sha, "revision": revision,
                 "size": len(data), "blob_key": blob_key, "passages": len(passages),
                 "uploaded_by": principal.user, "indexed_at": now(), "embedder": self.embedder.name,
+                "doc_number": number, "doc_revision": doc_rev,
             }
             self.index.save_document(doc)  # the new revision becomes searchable here
         except Exception:

@@ -3,15 +3,18 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 # A document record (dict) has: doc_id, company, path, topics (list[str]), region,
-# sha256, revision, size, blob_key, passages, uploaded_by, indexed_at, embedder.
+# sha256, revision, size, blob_key, passages, uploaded_by, indexed_at, embedder,
+# doc_number and doc_revision (the document's own number and revision, e.g.
+# "BBR-CMI-TD-001" / "C"; optional). ``revision`` is the index's internal version id.
 # A passage row passed to add_passages: (ord, page, section, text, vector).
 # A hit returned by searches: id, doc_id, source, page, section, text, and
 # "distance" (vector search, cosine distance) or "rank" (keyword search).
 
 DOC_FIELDS = (
     "doc_id", "company", "path", "topics", "region", "sha256", "revision", "size",
-    "blob_key", "passages", "uploaded_by", "indexed_at", "embedder",
+    "blob_key", "passages", "uploaded_by", "indexed_at", "embedder", "doc_number", "doc_revision",
 )
+ADDED_DOC_COLUMNS = ("doc_number", "doc_revision")  # added in 0.3: older indexes get them on open
 KEY_FIELDS = (
     "key_id", "key_hash", "label", "user_name", "company", "role", "topics",
     "created_at", "revoked_at",

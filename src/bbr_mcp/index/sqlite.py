@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from ..ranking import build_fts_query
-from .base import DOC_FIELDS, KEY_FIELDS
+from .base import ADDED_DOC_COLUMNS, DOC_FIELDS, KEY_FIELDS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 );
 """
 
-HIT_COLUMNS = "p.id, p.doc_id, d.path AS source, p.page, p.section, p.text"
+HIT_COLUMNS = "p.id, p.doc_id, d.path AS source, p.page, p.section, p.text, d.doc_number, d.doc_revision"
 
 
 class SQLiteIndex:
@@ -49,6 +49,10 @@ class SQLiteIndex:
             if str(path) != ":memory:":
                 self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.executescript(SCHEMA)
+            have = {r["name"] for r in self.conn.execute("PRAGMA table_info(documents)")}
+            for column in ADDED_DOC_COLUMNS:
+                if column not in have:
+                    self.conn.execute(f"ALTER TABLE documents ADD COLUMN {column} TEXT")
 
     def close(self) -> None:
         with self.lock:
@@ -133,7 +137,8 @@ class SQLiteIndex:
         order = np.argsort(-similarity)[:limit]
         hits = []
         for i in order:
-            hit = {k: rows[i][k] for k in ("id", "doc_id", "source", "page", "section", "text")}
+            hit = {k: rows[i][k] for k in ("id", "doc_id", "source", "page", "section", "text",
+                                           "doc_number", "doc_revision")}
             hit["distance"] = round(float(1.0 - similarity[i]), 4)
             hits.append(hit)
         return hits

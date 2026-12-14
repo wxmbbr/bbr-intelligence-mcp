@@ -12,6 +12,8 @@ const STATUS = {
   "needs-vision": ["Needs vision", "Switch on picture description to index photos and drawings"],
   missing: ["Not in folder", "In the index, but the file is no longer in any source folder"],
   imported: ["Imported", "Text imported from an OpenAI vector store"],
+  moved: ["Moved", "Same content as an indexed file that is gone from its old place: indexing moves it and keeps its history"],
+  revised: ["New revision", "Replaces an indexed file (same document number, or Replace file): indexing swaps the old version out of the search and keeps the history"],
   duplicate: ["Source preferred", "A Word or PowerPoint file with the same name is indexed instead of this PDF"],
 };
 
@@ -167,7 +169,7 @@ function renderCounts() {
       el("strong", { text: String(counts[key]) }), el("span", { class: `status s-${key}`, text: STATUS[key][0] })));
   }
   $("counts").replaceChildren(...chips);
-  const pending = ["new", "changed", "retag", "old-model"].reduce((n, k) => n + (counts[k] || 0), 0);
+  const pending = ["new", "changed", "retag", "old-model", "moved", "revised"].reduce((n, k) => n + (counts[k] || 0), 0);
   $("btn-index").textContent = pending ? `Index all new and changed (${pending})` : "Everything is indexed";
   $("btn-index").disabled = !pending || running() || state.model_mismatch;
 }
@@ -203,20 +205,27 @@ function renderRows() {
     if (!(f.topics || []).length) tags.append(el("span", { class: "muted small", text: "no tag (file at top level)" }));
     const status = el("div", {}, el("span", { class: `status s-${f.status}`, title: STATUS[f.status][1], text: STATUS[f.status][0] }));
     if (f.error) status.append(el("div", { class: f.status === "duplicate" ? "muted small" : "err", text: f.error }));
+    if (f.replaces) status.append(el("div", { class: "muted small", text: (f.status === "moved" ? "from " : "replaces ") + f.replaces +
+      (f.replaces_revision ? ` (rev ${f.replaces_revision})` : "") }));
     const actions = el("td", { class: "row-actions" });
     if (!["missing", "imported", "needs-vision"].includes(f.status)) {
       actions.append(
         el("button", { class: "link", onclick: () => openPreview(f), text: "Preview" }),
-        el("button", { class: "link", onclick: () => openTags(f), text: "Tags" }),
+        el("button", { class: "link", onclick: () => openTags(f), text: "Details" }),
         el("button", { class: "link", disabled: busy || state.model_mismatch, onclick: () => indexPaths([f.path], f.status === "indexed"),
           text: f.status === "indexed" ? "Re-index" : "Index" }),
       );
     }
+    if (f.chunks != null && f.status !== "missing" && f.status !== "imported")
+      actions.append(el("button", { class: "link", disabled: busy, title: "Put a new version of this document in place of this file", onclick: () => replaceFile(f), text: "Replace…" }));
+    actions.append(el("button", { class: "link", onclick: () => openHistory(f), text: "History" }));
     if (f.chunks != null) actions.append(el("button", { class: "link", disabled: busy, onclick: () => removePaths([f.path]), text: "Remove" }));
     return el("tr", {},
       el("td", { class: "c" }, box),
       el("td", {}, el("div", { class: "file" }, el("span", { class: "kind", text: f.kind }),
-        el("div", {}, el("div", { class: "name", text: f.path }), el("div", { class: "muted small", text: [size(f.size), f.modified && `modified ${when(f.modified)}`].filter(Boolean).join(" · ") })))),
+        el("div", {}, el("div", { class: "name", text: f.path }),
+          (f.doc_number || f.doc_revision) ? el("div", { class: "docid", title: f.custom_identity ? "Set by you" : "Read from the file name", text: [f.doc_number, f.doc_revision && `Rev ${f.doc_revision}`].filter(Boolean).join(" · ") }) : null,
+          el("div", { class: "muted small", text: [size(f.size), f.modified && `modified ${when(f.modified)}`].filter(Boolean).join(" · ") })))),
       el("td", {}, tags),
       el("td", {}, status),
       el("td", { class: "r", text: f.chunks == null ? "–" : String(f.chunks) }),
@@ -412,21 +421,70 @@ async function openPreview(f, describe = false) {
 
 function openTags(f) {
   const input = el("input", { value: (f.topics || []).join(", "), style: "width:100%" });
-  const save = async (topics) => {
+  const number = el("input", { value: f.doc_number || "", placeholder: "e.g. BBR-CMI-TD-001", style: "width:100%" });
+  const rev = el("input", { value: f.doc_revision || "", placeholder: "e.g. C", style: "width:100%" });
+  const save = async (body, message) => {
     try {
-      await api("/api/topics", { path: f.path, topics });
+      await api("/api/details", { path: f.path, ...body });
       $("drawer").classList.add("hidden");
-      toast("Tags saved. Index the file to apply them (no new embeddings needed).");
+      toast(message);
       await refresh();
     } catch (e) { toast(e.message, true); }
   };
-  openDrawer(`Tags: ${f.path}`,
+  const applied = "Saved. Index the file to apply it (no new embeddings needed).";
+  openDrawer(`Details: ${f.path}`,
+    el("h3", { text: "Topic tags" }),
     el("p", { class: "muted small", text: `Folder default: ${(f.default_topics || []).join(", ") || "none"}. Separate tags with commas. The portal searches one tag at a time, e.g. "cmi".` }),
     input,
-    el("div", { class: "actions", style: "margin-top:12px" },
-      el("button", { class: "primary", onclick: () => save(input.value), text: "Save tags" }),
-      f.custom_topics ? el("button", { onclick: () => save(""), text: "Use folder default" }) : null));
+    el("div", { class: "actions", style: "margin-top:8px" },
+      el("button", { class: "primary", onclick: () => save({ topics: input.value }, applied), text: "Save tags" }),
+      f.custom_topics ? el("button", { onclick: () => save({ topics: "" }, applied), text: "Use folder default" }) : null),
+    el("h3", { text: "Document number and revision", style: "margin-top:22px" }),
+    el("p", { class: "muted small", text: "Shown with every search result next to file and page, so an answer can cite e.g. BBR-CMI-TD-001 Rev C. Read from the file name when it has one; a new file with the same number is treated as the next revision. Leave empty if the document has none." }),
+    el("div", { class: "kv" }, el("dt", { text: "Number" }), el("dd", {}, number), el("dt", { text: "Revision" }), el("dd", {}, rev)),
+    el("div", { class: "actions" },
+      el("button", { class: "primary", onclick: () => save({ doc_number: number.value, doc_revision: rev.value }, applied), text: "Save number and revision" }),
+      f.custom_identity ? el("button", { onclick: () => save({ doc_number: null, doc_revision: null }, applied), text: "Read from file name" }) : null));
   input.focus();
+}
+
+const EVENT_TEXT = {
+  indexed: "Indexed", updated: "Updated (new content)", "re-indexed": "Re-indexed", "re-embedded": "Re-embedded",
+  "details changed": "Tags or number changed", moved: "Moved or renamed", "new revision": "New revision indexed",
+  replaced: "Replaced by a new file", "removed from index": "Removed from the index",
+};
+
+async function openHistory(f) {
+  openDrawer(`History: ${f.path}`, el("p", { class: "muted", text: "Loading…" }));
+  try {
+    const events = await api(`/api/history?${new URLSearchParams({ path: f.path })}`);
+    const facts = el("dl", { class: "kv" },
+      el("dt", { text: "Document" }), el("dd", { text: [f.doc_number, f.doc_revision && `Rev ${f.doc_revision}`].filter(Boolean).join(" · ") || "no number" }),
+      el("dt", { text: "Status" }), el("dd", { text: STATUS[f.status][0] }),
+      el("dt", { text: "Content hash" }), el("dd", { class: "small", text: f.sha256 ? `${f.sha256.slice(0, 16)}…` : "–" }),
+      el("dt", { text: "Passages" }), el("dd", { text: f.chunks == null ? "–" : String(f.chunks) }),
+      el("dt", { text: "Model" }), el("dd", { text: f.model || "–" }));
+    const list = events.length ? el("ol", { class: "history" }, events.map((e) => el("li", {},
+      el("div", {}, el("strong", { text: EVENT_TEXT[e.event] || e.event }), el("span", { class: "muted small", text: `  ${when(e.at)}` })),
+      el("div", { class: "muted small", text: [e.doc_number && `${e.doc_number}${e.doc_revision ? ` Rev ${e.doc_revision}` : ""}`,
+        e.passages != null && `${e.passages} passages`, e.model, e.sha256 && `hash ${e.sha256.slice(0, 12)}…`].filter(Boolean).join(" · ") }),
+      e.detail ? el("div", { class: "small", text: e.detail }) : null)))
+      : el("p", { class: "muted", text: "No history yet (recorded from now on, for this model's collection)." });
+    openDrawer(`History: ${f.path}`, facts, list,
+      el("p", { class: "muted small", text: "Only the current version is searchable. Older versions replaced with Replace… are kept in the data folder under superseded/." }));
+  } catch (e) { openDrawer(`History: ${f.path}`, el("p", { class: "err", text: e.message })); }
+}
+
+async function replaceFile(f) {
+  if (!confirm(`Replace ${f.path} with a new version?\n\nYou choose the new file next. It is copied into the same folder; the old file is moved to the manager's data folder (superseded/), out of the search. Then index the new file: its history continues.`)) return;
+  try {
+    toast("Choose the new version in the Finder window…");
+    const r = await api("/api/replace", { path: f.path });
+    if (r.cancelled) return;
+    await refresh();
+    toast(`Replaced. Index ${r.path} to make the new version searchable.`);
+    selected = new Set([r.path]); renderRows(); renderSelection();
+  } catch (e) { toast(e.message, true); }
 }
 
 // ------------------------------------------------------------------ search
@@ -439,7 +497,7 @@ async function runSearch(event) {
     const params = new URLSearchParams({ q, topic: $("q-topic").value });
     const hits = await api(`/api/search?${params}`);
     $("hits").replaceChildren(...(hits.length ? hits.map((h) => el("li", {},
-      el("div", { class: "src", text: [h.source, h.page && `p. ${h.page}`, h.section, `${h.match}`].filter(Boolean).join(" · ") }),
+      el("div", { class: "src", text: [h.document_number && `${h.document_number}${h.document_revision ? ` Rev ${h.document_revision}` : ""}`, h.source, h.page && `p. ${h.page}`, h.section, `${h.match}`].filter(Boolean).join(" · ") }),
       el("div", { class: "txt", text: h.text }))) : [el("li", { class: "muted", text: "No matches." })]));
   } catch (e) {
     $("hits").replaceChildren(el("li", { class: "err", text: e.message }));

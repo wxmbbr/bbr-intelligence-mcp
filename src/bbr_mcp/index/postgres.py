@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS api_keys (
     company TEXT NOT NULL, role TEXT NOT NULL, topics JSONB NOT NULL, created_at TEXT,
     revoked_at TEXT
 );
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_number TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_revision TEXT;
 """
 
 
@@ -46,7 +48,7 @@ def _vec(vector: list[float]) -> str:
     return "[" + ",".join(f"{float(v):.7g}" for v in vector) + "]"
 
 
-HIT_COLUMNS = "p.id, p.doc_id, d.path AS source, p.page, p.section, p.text"
+HIT_COLUMNS = "p.id, p.doc_id, d.path AS source, p.page, p.section, p.text, d.doc_number, d.doc_revision"
 ACTIVE_JOIN = "JOIN documents d ON d.doc_id = p.doc_id AND d.revision = p.revision"
 
 

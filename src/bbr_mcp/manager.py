@@ -48,7 +48,7 @@ from typing import Any
 from .auth import ANY_COMPANY, Principal
 from .extract import ALLOWED_EXTENSIONS, is_image
 from .ranking import parse_topics
-from .service import KnowledgeService, normalize_path
+from .service import KnowledgeService, document_id, normalize_path, parse_document_id
 from .sync import TOPIC_FILE, sha256_file
 from .embeddings import ollama_status
 from .vision import estimate_cost, make_describer
@@ -65,9 +65,17 @@ CREATE TABLE IF NOT EXISTS files (
     topics_override TEXT, error TEXT, error_sha TEXT,
     chunks INTEGER, model TEXT, tokens INTEGER, indexed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, event TEXT NOT NULL, at TEXT NOT NULL,
+    sha256 TEXT, model TEXT, passages INTEGER, doc_number TEXT, doc_revision TEXT, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS history_path ON history(path);
 """
+# Columns added after 0.2: per-file document number/revision overrides ("" = none) and an
+# explicit "this file replaces that one" link set by Replace file.
+MANIFEST_ADDED = ("doc_number TEXT", "doc_revision TEXT", "replaces TEXT")
 
-PENDING = ("new", "changed", "retag", "old-model")
+PENDING = ("new", "changed", "retag", "old-model", "moved", "revised")
 NATIVE = (".docx", ".pptx")  # preferred over a PDF export of the same document
 PREFIX_PATTERN = re.compile(r"[^a-z0-9_-]+")
 
@@ -87,6 +95,34 @@ class Manifest:
         self.conn.row_factory = sqlite3.Row
         with self.lock, self.conn:
             self.conn.executescript(MANIFEST_SCHEMA)
+            have = {r["name"] for r in self.conn.execute("PRAGMA table_info(files)")}
+            for column in MANIFEST_ADDED:
+                if column.split()[0] not in have:
+                    self.conn.execute(f"ALTER TABLE files ADD COLUMN {column}")
+
+    def log(self, path: str, event: str, doc: dict[str, Any] | None = None, detail: str | None = None) -> None:
+        doc = doc or {}
+        with self.lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO history (path, event, at, sha256, model, passages, doc_number, doc_revision, detail) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (path, event, utcnow(), doc.get("sha256"), doc.get("embedder"), doc.get("passages"),
+                 doc.get("doc_number"), doc.get("doc_revision"), detail))
+
+    def history(self, path: str) -> list[dict[str, Any]]:
+        with self.lock:
+            return [dict(r) for r in self.conn.execute(
+                "SELECT * FROM history WHERE path=? ORDER BY id DESC", (path,))]
+
+    def move_history(self, old: str, new: str) -> None:
+        with self.lock, self.conn:
+            self.conn.execute("UPDATE history SET path=? WHERE path=?", (new, old))
+            row = self.conn.execute("SELECT topics_override FROM files WHERE path=?", (old,)).fetchone()
+            self.conn.execute("DELETE FROM files WHERE path=?", (old,))
+            self.conn.execute("INSERT OR IGNORE INTO files (path) VALUES (?)", (new,))
+            if row and row["topics_override"]:
+                self.conn.execute("UPDATE files SET topics_override=COALESCE(topics_override, ?) WHERE path=?",
+                                  (row["topics_override"], new))
 
     def all(self) -> dict[str, dict[str, Any]]:
         with self.lock:
@@ -264,6 +300,51 @@ class Manager:
         tags = parse_topics(topics) if topics not in (None, "") else None
         self.manifest.update(path, topics_override=json.dumps(tags) if tags else None)
 
+    def set_file_identity(self, path: str, doc_number: Any = None, doc_revision: Any = None) -> None:
+        """Override the document number/revision read from the file name. None = from the
+        file name again; "" = this file has none."""
+        clean = lambda v: None if v is None else str(v).strip()[:80]  # noqa: E731
+        self.manifest.update(path, doc_number=clean(doc_number), doc_revision=clean(doc_revision))
+
+    def history(self, path: str) -> list[dict[str, Any]]:
+        return self.manifest.history(path)
+
+    def replace_file(self, path: str, new_file: str) -> dict[str, Any]:
+        """Put a new version in place of an indexed file. The old file is moved to
+        BBR_DATA_DIR/superseded (kept, not searchable); the new one is linked to the old
+        entry so the next index run replaces it and keeps its history."""
+        info = self._local_files().get(path)
+        if not info or info.get("invalid"):
+            raise ValueError(f"Not a file in your source folders: {path}")
+        new = Path(str(new_file).strip()).expanduser().resolve()
+        if not new.is_file():
+            raise ValueError(f"File not found: {new_file}")
+        if new.suffix.lower() not in ALLOWED_EXTENSIONS:
+            raise ValueError(f"Not a supported file type: {new.name}")
+        old: Path = info["file"]
+        if new == old.resolve():
+            raise ValueError("That is the same file")
+        dest = old.parent / new.name
+        if dest.exists() and dest.resolve() != old.resolve():
+            raise ValueError(f"{new.name} already exists in that folder")
+        archive = self.data_dir / "superseded" / datetime.now().strftime("%Y%m%d-%H%M%S") / path
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(old, archive)
+        shutil.copy2(new, dest)
+        if dest.resolve() != old.resolve():
+            old.unlink()  # its copy is in the archive
+        source = self._source(info["source"])
+        if source.get("only") is not None:
+            with self.config_lock:
+                source["only"] = [n for n in source["only"] if n != old.name] + \
+                                 ([new.name] if new.name not in source["only"] else [])
+                self._save_config()
+        new_path = path.rsplit("/", 1)[0] + "/" + new.name if "/" in path else new.name
+        new_path = normalize_path(new_path)
+        self.manifest.update(new_path, replaces=path if new_path != path else None)
+        self.manifest.log(path, "replaced", None, f"by {new.name}; old version kept in {archive}")
+        return {"path": new_path, "archived": str(archive)}
+
     def set_vision(self, on: bool) -> None:
         if self.service.describer is None:
             raise ValueError("Picture description needs OPENAI_API_KEY, or choose the local model")
@@ -426,7 +507,13 @@ class Manager:
                     self.manifest.update(path, size=stat.st_size, mtime=stat.st_mtime, sha256=sha)
                 override = json.loads(record["topics_override"]) if record.get("topics_override") else None
                 default = self.folder_default_topics(source, folder)
+                parsed = parse_document_id(path)
+                number = record.get("doc_number") if record.get("doc_number") is not None else parsed[0]
+                revision = record.get("doc_revision") if record.get("doc_revision") is not None else parsed[1]
                 files[path] = {**base, "path": path, "size": stat.st_size,
+                               "doc_number": number or None, "doc_revision": revision or None,
+                               "custom_identity": record.get("doc_number") is not None
+                               or record.get("doc_revision") is not None,
                                "modified": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(timespec="seconds"),
                                "sha256": sha, "topics": override or default, "default_topics": default,
                                "custom_topics": override is not None, "record": record}
@@ -442,7 +529,9 @@ class Manager:
         rows = []
         for path, info in local.items():
             row = {k: info.get(k) for k in ("path", "folder", "source", "size", "modified", "topics",
-                                             "default_topics", "custom_topics")}
+                                             "default_topics", "custom_topics", "doc_number", "doc_revision",
+                                             "custom_identity")}
+            row["sha256"] = info.get("sha256")
             record, doc = info.get("record") or {}, indexed.pop(path, None)
             row.update(chunks=doc["passages"] if doc else None, model=doc["embedder"] if doc else None,
                        indexed_at=doc["indexed_at"] if doc else None, error=None,
@@ -463,17 +552,40 @@ class Manager:
                 row["status"] = "changed"
             elif doc["embedder"] != model:
                 row["status"] = "old-model"
-            elif doc["topics"] != info["topics"]:
+            elif doc["topics"] != info["topics"] or (doc.get("doc_number") or None) != row["doc_number"] \
+                    or (doc.get("doc_revision") or None) != row["doc_revision"]:
                 row.update(status="retag", indexed_topics=doc["topics"])
             else:
                 row["status"] = "indexed"
             rows.append(row)
+        # Files that left their place: a new file with the same content is the same document
+        # moved or renamed; one that names it in Replace file, or has the same document number,
+        # is its new revision. Either way the old entry is replaced and its history kept.
+        gone = {p: d for p, d in indexed.items() if not p.startswith(IMPORT_PREFIX + "/")}
+        for row in rows:
+            if row["status"] not in ("new", "changed") or not gone:
+                continue
+            record = local[row["path"]].get("record") or {}
+            old = record.get("replaces") if record.get("replaces") in gone else None
+            kind = "revised" if old else None
+            if not old and row["status"] == "new":
+                old = next((p for p, d in gone.items() if d["sha256"] == row["sha256"]), None)
+                kind = "moved" if old else None
+            if not old and row["status"] == "new" and row["doc_number"]:
+                old = next((p for p, d in gone.items() if (d.get("doc_number") or "") == row["doc_number"]), None)
+                kind = "revised" if old else None
+            if old:
+                prev = gone.pop(old)
+                indexed.pop(old, None)
+                row.update(status=kind, replaces=old, replaces_revision=prev.get("doc_revision"),
+                           error=None)
         for path, doc in indexed.items():  # in the index, but not in any source folder
             imported = path.startswith(IMPORT_PREFIX + "/")
             rows.append({"path": path, "folder": "", "source": None, "size": doc["size"], "modified": None,
                          "topics": doc["topics"], "default_topics": doc["topics"], "custom_topics": False,
                          "chunks": doc["passages"], "model": doc["embedder"], "indexed_at": doc["indexed_at"],
                          "error": None, "kind": path.rsplit(".", 1)[-1].lower(),
+                         "doc_number": doc.get("doc_number"), "doc_revision": doc.get("doc_revision"),
                          "status": "imported" if imported else "missing"})
         return sorted(rows, key=lambda r: r["path"].lower())
 
@@ -565,25 +677,58 @@ class Manager:
     def remove(self, paths: list[str]) -> int:
         removed = 0
         for path in paths:
+            doc = self.service.index.get_document(document_id(self.company, path))
             if self.service.delete(self.admin, path, self.company):
                 removed += 1
+                self.manifest.log(path, "removed from index", doc)
             self.manifest.update(path, error=None, error_sha=None, chunks=None, model=None, indexed_at=None)
         return removed
 
     def pending_paths(self) -> list[str]:
         return [r["path"] for r in self.scan() if r["status"] in PENDING]
 
-    def index_one(self, path: str, force: bool = False) -> dict[str, Any]:
+    def _links(self) -> dict[str, tuple[str, str]]:
+        """New path -> (moved|revised, old path) for files that replace an indexed one."""
+        return {r["path"]: (r["status"], r["replaces"]) for r in self.scan() if r.get("replaces")}
+
+    def index_one(self, path: str, force: bool = False, link: tuple[str, str] | None = None) -> dict[str, Any]:
         info, data = self._file_for(path)
+        previous = self.service.index.get_document(document_id(self.company, path))
         try:
-            result = self.service.ingest(self.admin, path, data, info["topics"], self.company, force=force)
+            result = self.service.ingest(self.admin, path, data, info["topics"], self.company, force=force,
+                                         doc_number=info.get("doc_number") or "",
+                                         doc_revision=info.get("doc_revision") or "")
         except Exception as exc:  # recorded per file; the job carries on with the next file
             self.manifest.update(path, error=str(exc)[:500] or exc.__class__.__name__, error_sha=info["sha256"])
             raise
         doc = result["document"]
+        stored = self.service.index.get_document(doc["doc_id"]) or {}
+        if link and link[1] != path:
+            kind, old = link
+            old_doc = self.service.index.get_document(document_id(self.company, old))
+            self.service.delete(self.admin, old, self.company)  # the old version leaves the search
+            self.manifest.move_history(old, path)
+            was = f" (was revision {old_doc['doc_revision']})" if old_doc and old_doc.get("doc_revision") else ""
+            self.manifest.log(path, "moved" if kind == "moved" else "new revision", stored,
+                              f"{'from' if kind == 'moved' else 'replaces'} {old}{was}")
+        elif result["status"] == "indexed":
+            if not previous:
+                event, detail = "indexed", None
+            elif previous["sha256"] != stored.get("sha256"):
+                event, detail = "updated", "file content changed; old passages replaced"
+                if previous.get("doc_revision") != stored.get("doc_revision"):
+                    detail += f" (revision {previous.get('doc_revision') or '-'} -> {stored.get('doc_revision') or '-'})"
+            elif previous["embedder"] != stored.get("embedder"):
+                event, detail = "re-embedded", f"model {previous['embedder']} -> {stored.get('embedder')}"
+            else:
+                event, detail = "re-indexed", None
+            self.manifest.log(path, event, stored, detail)
+        elif result["status"] == "retagged":
+            self.manifest.log(path, "details changed", stored,
+                              f"tags {', '.join(stored.get('topics') or []) or '-'}")
         self.manifest.update(path, error=None, error_sha=None, chunks=doc["passages"],
                              model=self.service.embedder.name, indexed_at=doc["indexed_at"],
-                             tokens=result.get("tokens"))
+                             tokens=result.get("tokens"), replaces=None)
         return result
 
     # ------------------------------------------------------------------ background jobs
@@ -617,8 +762,9 @@ class Manager:
         """Index the given files (or every new/changed one). ``force`` re-embeds unchanged files."""
         self.service.check_model()
         targets = list(paths) if paths else self.pending_paths()
+        links = self._links()
         return self._start("reindex" if force else "index", targets,
-                           lambda path: (path, self.index_one(path, force)))
+                           lambda path: (path, self.index_one(path, force, links.get(path))))
 
     def start_migrate_job(self) -> dict[str, Any]:
         """Re-embed every document made with another model, from the stored copy or the
@@ -637,6 +783,7 @@ class Manager:
                        embedder=self.service.embedder.name)
             self.service.index.save_document(doc)
             self.service.index.delete_passages(doc["doc_id"], keep_revision=revision)
+            self.manifest.log(doc["path"], "re-embedded", doc, f"model -> {doc['embedder']}")
             return doc["path"], {"status": "indexed", "tokens": sum(len(p.text) // 4 for p in passages)}
 
         return self._start("migrate", docs, step)
@@ -679,6 +826,7 @@ class Manager:
 # ---------------------------------------------------------------------- native pickers
 PICK_SCRIPTS = {
     "folder": 'activate\nPOSIX path of (choose folder with prompt "Choose a folder of documents for the BBR Document Manager")',
+    "file": 'activate\nPOSIX path of (choose file with prompt "Choose the new version of this document")',
     "files": 'activate\nset picked to choose file with prompt "Choose documents for the BBR Document Manager" '
              'with multiple selections allowed\nset out to ""\nrepeat with f in picked\n'
              'set out to out & POSIX path of f & linefeed\nend repeat\nreturn out',
@@ -705,6 +853,8 @@ def pick_paths(kind: str, runner=None) -> dict[str, Any]:
     paths = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if kind == "folder":
         paths = [p.rstrip("/") or "/" for p in paths[:1]]
+    elif kind == "file":
+        paths = paths[:1]
     return {"cancelled": False, "paths": paths}
 
 
@@ -770,6 +920,29 @@ def create_manager_app(manager: Manager):
     async def preview(request: Request):
         q = request.query_params
         return JSONResponse(await run_in_threadpool(manager.preview, q.get("path", ""), q.get("describe") == "1"))
+
+    @guarded
+    async def history(request: Request):
+        return JSONResponse(await run_in_threadpool(manager.history, request.query_params.get("path", "")))
+
+    def details(data):
+        path = str(data.get("path") or "")
+        if not path:
+            raise ValueError("Name a file")
+        if "topics" in data:
+            manager.set_file_topics(path, data.get("topics"))
+        if "doc_number" in data or "doc_revision" in data:
+            manager.set_file_identity(path, data.get("doc_number"), data.get("doc_revision"))
+        return {"ok": True}
+
+    def replace(data):
+        new_file = data.get("new_file")
+        if not new_file:
+            picked = pick_paths("file")
+            if picked["cancelled"] or not picked["paths"]:
+                return {"cancelled": True}
+            new_file = picked["paths"][0]
+        return manager.replace_file(str(data.get("path") or ""), str(new_file))
 
     @guarded
     async def pick(request: Request):
@@ -840,6 +1013,9 @@ def create_manager_app(manager: Manager):
         Route("/api/models", post(set_models), methods=["POST"]),
         Route("/api/compare", compare, methods=["POST"]),
         Route("/api/pick", pick, methods=["POST"]),
+        Route("/api/history", history),
+        Route("/api/details", post(details), methods=["POST"]),
+        Route("/api/replace", post(replace), methods=["POST"]),
         Mount("/static", StaticFiles(directory=STATIC)),
     ]
     middleware = [Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])]

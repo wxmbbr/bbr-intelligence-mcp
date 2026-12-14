@@ -37,7 +37,7 @@ bbr-mcp create-key --user portal --company '*' --role service --label "BBR porta
 # add documents: the first folder level is the topic
 bbr-mcp ingest "$HOME/BBR Documents/cmi/CMI manual.pdf" --path "cmi/CMI manual.pdf" --topics cmi,cmx
 bbr-mcp serve                   # http://127.0.0.1:8000/mcp
-pytest -q                       # 56 tests (58 with a test Postgres, see below)
+pytest -q                       # 67 tests (69 with a test Postgres, see below)
 ```
 
 The `local` embedding provider works offline and is fine for trying things out. For real
@@ -165,7 +165,21 @@ Or by hand: `set -a; source .env; set +a; bbr-mcp manager "$HOME/BBR Documents"`
 interrupted run continues where it stopped without paying twice. Preview shows how many
   figures a file has and the cost before anything is sent. `BBR_VISION_FIGURES=off` turns
   only this part off.
-* **Statuses**: *New*, *Changed* (file hash differs), *Tags changed* (applied without new
+* **Updating a document.** Just save the new version over the file (same name): it shows as
+  *Changed*, and indexing swaps it in one step. Search only ever sees one version: the new
+  passages go live together and every old passage is deleted (no leftovers). To use a new
+  file instead, click **Replace…** on the indexed file and pick it in Finder: it is copied
+  into the same folder, the old file is moved to `BBR_DATA_DIR/superseded/<date>/` (kept,
+  not searchable), and indexing swaps them.
+* **Tracing documents.** Each file has a **History**: when it was indexed, updated,
+  re-embedded, moved, replaced or removed, with the content hash, model, number of passages
+  and document revision. A file moved or renamed (same content) is recognised and keeps its
+  history (*Moved*). A new file with the same document number as one that left the folder
+  is its next revision (*New revision*). **Document number and revision** are read from the
+  file name (`BBR-CMI-TD-001_Rev C.pdf` -> `BBR-CMI-TD-001`, `C`; also `R03`, `v2`), can be set
+  under **Details**, and come back with every search hit (`document_number`,
+  `document_revision`, next to `source` and `page`), so answers can cite them.
+* **Statuses**: *New*, *Changed* (file hash differs), *Moved*, *New revision*, *Tags changed* (applied without new
   embeddings), *Old model*, *Indexed*, *Failed* (with the reason), *Needs vision*,
   *Not in folder* (still indexed, file gone) and *Imported* (from OpenAI, see below).
 * **Actions**: index everything new or changed, index / re-index / remove selected files,
