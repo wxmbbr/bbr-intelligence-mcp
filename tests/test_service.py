@@ -106,3 +106,12 @@ def test_service_key_acts_for_named_user(service, keys):
         authenticate(service.index, "Bearer bbr_000000000000_" + "x" * 40, {})
     with pytest.raises(AuthError):
         authenticate(service.index, keys["admin"], {})  # missing "Bearer"
+
+
+def test_search_falls_back_to_keywords_when_embedding_fails(service, monkeypatch):
+    def down(texts):
+        raise ConnectionError("embedding API unreachable")
+    monkeypatch.setattr(service.embedder, "embed", down)
+    hits = service.search(reader("beta"), "edge distance for CMI-BT 0.6-15", topic="cmi")
+    assert hits and hits[0]["page"] == 4
+    assert all(h["match"] == "keyword" for h in hits)

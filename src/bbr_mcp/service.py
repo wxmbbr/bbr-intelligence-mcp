@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import secrets
 from collections import Counter
@@ -21,6 +22,7 @@ from .ranking import fuse_and_rerank, parse_topics
 SEGMENT = re.compile(r"[^\w.() -]", re.UNICODE)
 EMBED_BATCH = 64
 MAX_LIMIT = 20
+log = logging.getLogger(__name__)
 
 
 def normalize_path(path: str) -> str:
@@ -258,11 +260,15 @@ class KnowledgeService:
             return []
         doc_ids = list(docs)
         pool = max(30, limit * 6)
-        if hasattr(self.embedder, "embed_query"):
-            vector = self.embedder.embed_query(question)  # some models want a query instruction
-        else:
-            vector = self.embedder.embed([question])[0]
-        vector_hits = self.index.vector_search(vector, doc_ids, pool)
+        try:
+            if hasattr(self.embedder, "embed_query"):
+                vector = self.embedder.embed_query(question)  # some models want a query instruction
+            else:
+                vector = self.embedder.embed([question])[0]
+            vector_hits = self.index.vector_search(vector, doc_ids, pool)
+        except Exception as exc:  # embedding API down or unreachable: keyword search still answers
+            log.warning("Embedding the question failed (%s); answering with keyword search only", exc)
+            vector_hits = []
         keyword_hits = self.index.keyword_search(question, doc_ids, pool)
         results = []
         for hit in fuse_and_rerank(question, vector_hits, keyword_hits, limit):
