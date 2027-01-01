@@ -69,6 +69,11 @@ Endpoint: `POST /mcp` (Streamable HTTP, stateless, JSON responses), header
   (reader rights, their company). A service key created with `--company bbr-vt` can only act
   for `bbr-vt`.
 * **Topic limits.** `--topics cmi,cmx` on a key restricts it to those topics.
+* **Limit by tool.** A service call may send `X-BBR-Topics: eta,ead`, the tags that the
+  person's portal tools cover. Only documents with one of those tags are searched, listed or
+  opened. An empty header means no documents.
+* **HQ only.** A document tagged `hq-only` is served only to people of `BBR_HQ_COMPANIES`
+  (default `bbr-vt-international`), even when it is shared with the whole network.
 * Keys are stored as SHA-256 hashes and shown only once. `bbr-mcp list-keys`,
   `bbr-mcp revoke-key <id>`.
 

@@ -241,6 +241,9 @@ class KnowledgeService:
             if not (principal.is_admin and principal.company == ANY_COMPANY) and \
                     doc["company"] not in (shared, principal.company):
                 continue
+            if self.settings.hq_only_topic in doc["topics"] and not principal.is_admin and \
+                    principal.company not in self.settings.hq_companies:
+                continue  # HQ-only documents never reach member companies, whatever tool they use
             if topic and topic not in doc["topics"]:
                 continue
             if principal.topics is not None and not set(doc["topics"]) & set(principal.topics):
