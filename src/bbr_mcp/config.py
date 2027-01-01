@@ -75,6 +75,10 @@ class Settings:
     split_pages: int = 50
     # Network-wide documents (all member companies may read them) use this company slug.
     shared_company: str = "network"
+    # Documents tagged hq_only_topic are served only to people of these companies (BBR HQ),
+    # even when the document is shared with the whole network.
+    hq_companies: list[str] = field(default_factory=lambda: ["bbr-vt-international"])
+    hq_only_topic: str = "hq-only"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -114,6 +118,7 @@ class Settings:
             s.embedding_dim = s.ollama_embedding_dim
         s.data_region = _env("BBR_DATA_REGION", "eu").lower()
         s.public_hosts = _csv(_env("BBR_PUBLIC_HOSTS"))
+        s.hq_companies = [c.lower() for c in _csv(_env("BBR_HQ_COMPANIES"))] or s.hq_companies
         if _env("RENDER_EXTERNAL_HOSTNAME"):
             s.public_hosts.append(_env("RENDER_EXTERNAL_HOSTNAME"))
         s.max_upload_mb = int(_env("BBR_MAX_UPLOAD_MB", "50"))

@@ -5,7 +5,8 @@
     {"id": "application", "label": "Application"},
     {"id": "doctype", "label": "Document type"},
     {"id": "business", "label": "Business area"},
-    {"id": "language", "label": "Language"}
+    {"id": "language", "label": "Language"},
+    {"id": "audience", "label": "Who may see it"}
   ],
   "tags": {
     "pt": {"group": "product", "label": "PT", "aliases": ["pt", "post tensioning", "post tensioned", "posttensioning", "prestressing"]},
@@ -74,7 +75,8 @@
     "de": {"group": "language", "label": "German", "aliases": ["de", "deutsch", "deutsche", "broschuere", "zulassung", "geotechnik"]},
     "pl": {"group": "language", "label": "Polish", "aliases": ["pl", "polski", "zakotwienia", "dylatacyjne", "sprezone", "gruntu", "regulamin", "wydanie", "urzadzenia", "urzadzenie", "zewnetrznych"]},
     "fr": {"group": "language", "label": "French", "aliases": ["fr", "francais"]},
-    "es": {"group": "language", "label": "Spanish", "aliases": ["es", "espanol"]}
+    "es": {"group": "language", "label": "Spanish", "aliases": ["es", "espanol"]},
+    "hq-only": {"group": "audience", "label": "BBR HQ only", "aliases": []}
   },
   "portal_tools": {"cmi-system": ["cmi"], "eta-products": ["eta"], "stay-cable": ["stay-cable"], "bar-system": ["bar"], "gt-product-line": ["gt"], "mrr-technology": ["mrr"], "connaect-journals": ["connaect"], "cmx-usp": ["usp"], "usp-comparisons": ["usp"]}
 }

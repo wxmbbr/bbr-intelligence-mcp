@@ -119,3 +119,45 @@ def test_original_file_for_preview_respects_access(client, keys):
     assert client.get("/api/documents/original", params={"doc_id": "nope"},
                       headers=auth(keys["acme_reader"])).status_code == 404
     assert client.get("/api/documents/original", params={"doc_id": doc["doc_id"]}).status_code == 401
+
+
+def test_service_calls_see_only_the_topics_of_the_persons_tools(client, service):
+    from bbr_mcp.auth import create_key
+
+    from conftest import ADMIN
+    key, _ = create_key(service.index, user="portal", company="*", role="service")
+    service.ingest(ADMIN, "general/Untagged note.md", b"# Note\nAn untagged strands note.", "", "network")
+
+    def paths(topics=None, company="acme"):
+        headers = {"X-BBR-User": "ana@acme.example", "X-BBR-Company": company}
+        if topics is not None:
+            headers["X-BBR-Topics"] = topics
+        return {d["path"] for d in client.get("/api/documents", headers=auth(key, **headers)).json()}
+
+    assert len(paths()) == 4  # no header: unchanged behaviour
+    assert paths("stay-cable") == {"stay-cable/Saddle.md"}
+    assert paths("stay-cable, CMX") == {"stay-cable/Saddle.md", "cmi/CMI manual.md"}
+    assert paths("") == set()
+    hits = tool_result(mcp_call(client, key, "search_bbr_documents", {"question": "strands", "limit": 20},
+                                **{"X-BBR-User": "ana", "X-BBR-Company": "acme", "X-BBR-Topics": "stay-cable"}))
+    assert {h["source"] for h in hits} == {"stay-cable/Saddle.md"}
+    hidden = next(d for d in service.list_documents(ADMIN) if d["path"] == "cmi/CMI manual.md")
+    r = client.get("/api/documents/original", params={"doc_id": hidden["doc_id"]},
+                   headers=auth(key, **{"X-BBR-User": "ana", "X-BBR-Company": "acme", "X-BBR-Topics": "stay-cable"}))
+    assert r.status_code == 404
+
+
+def test_hq_only_documents_never_reach_member_companies(client, service):
+    from bbr_mcp.auth import create_key
+
+    from conftest import ADMIN
+    key, _ = create_key(service.index, user="portal", company="*", role="service")
+    service.ingest(ADMIN, "cmi/Price basis.md", b"# Price basis\nConfidential strands price.", "cmi,hq-only", "network")
+
+    def sees(company, **extra):
+        docs = client.get("/api/documents", headers=auth(key, **{"X-BBR-User": "x", "X-BBR-Company": company, **extra})).json()
+        return "cmi/Price basis.md" in {d["path"] for d in docs}
+
+    assert sees("bbr-vt-international")
+    assert not sees("acme")
+    assert not sees("acme", **{"X-BBR-Topics": "cmi,hq-only"})

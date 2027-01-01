@@ -11,6 +11,9 @@ service  a trusted application (the portal). Each call names the signed-in
          all portal users without giving any of them a key of their own.
 
 A key may be limited to topics (for example only ``cmi`` and ``cmx``).
+A service call may also send ``X-BBR-Topics``: the tags the signed-in person's tools
+cover. The call then sees only documents with one of those tags; an empty header
+means no documents at all. Without the header the key's own limits apply.
 Keys are stored only as SHA-256 hashes; the full key is shown once at creation.
 """
 
@@ -118,6 +121,9 @@ def authenticate(index: IndexStore, authorization: str, headers: dict[str, str])
         raise AuthError("X-BBR-Company must name one company", 400)
     if record["company"] not in (ANY_COMPANY, company):
         raise AuthError("This service key may not act for that company", 403)
+    if "x-bbr-topics" in headers:
+        wanted = {t for t in (normalize_topic(v) for v in headers["x-bbr-topics"].split(",")) if t}
+        topics = tuple(sorted(wanted if topics is None else wanted & set(topics)))  # () = nothing
     return Principal(record["key_id"], user, company, "reader", topics)
 
 
